@@ -5,7 +5,7 @@ ADR-0002 assumed that LINE's encrypted message store left GUI automation as the 
 ## Considered Options
 
 - **GUI automation (ADR-0002 path)** — rejected. It occupies the computer while running and cannot run in the background; a clean read-only path now exists.
-- **Wait for the upstream to publish a license before depending on it** — rejected by the owner. The upstream has no LICENSE file and a request for permission is open there. This repo does not copy or vendor its code; it pins it by commit as an installed dependency, so the code reaches only the user's own machine.
+- **Wait for the upstream to publish a license before depending on it** — rejected by the owner. The upstream has no LICENSE file and a request for permission is open there. This repo does not copy or vendor its code; it pins it by commit as an installed dependency, so the code reaches only the user's own machine. The upstream is not an installable package, so the pin points at an owner fork that adds only packaging metadata, as with `wechat-cli`.
 - **Reimplement key extraction from the published facts** — rejected, it amounts to reverse engineering LINE ourselves.
 - **Use the upstream's MCP server, or its query layer** — rejected. The MCP layer adds a chat allowlist and output quotas that contradict ADR-0001, and on LINE 26.6 its classification is already wrong (official accounts go undetected, OpenChat threads appear as unknown chats).
 - **Read LINE live without an archive, like WeChat** — rejected. LINE does not guarantee that history comes back after a computer replacement, so preservation is needed.
