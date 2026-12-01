@@ -8,6 +8,10 @@ This is the glossary for reading messages from chat applications. For the projec
 A series of message exchanges on a single channel, identified by that platform's native id. One-to-one and group exchanges are the same concept, told apart by an attribute rather than a separate noun. Conversations are never merged across channels: the same person on two platforms is two conversations.
 _Avoid_: chat, chat room, session, thread, room
 
+**Thread reply**:
+A message posted in a discussion thread hanging off one message of a conversation (for example a LINE OpenChat thread). It belongs to that parent conversation and is marked with the thread it was posted in; a thread is never a conversation of its own. A sub-chat that has its own members (a LINE OpenChat sub-talk) is a separate conversation, not a thread.
+_Avoid_: thread (as a synonym for conversation), sub-conversation, reply chain
+
 **Channel**:
 A chat platform that is read, for example LINE, WeChat, Teams.
 _Avoid_: platform, service, source, provider, app
