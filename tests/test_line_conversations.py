@@ -272,7 +272,7 @@ def test_snapshot_temp_dir_removed_on_success_and_failure(tmp_path, monkeypatch,
         raise RuntimeError("LINE is not running")
 
     monkeypatch.setattr(key_extractor, "extract_key", failing_scan)
-    assert line_main(["--settings", str(settings_file), "conversations"]) == 1
+    assert line_main(["--settings", str(settings_file), "--refresh", "conversations"]) == 1
     err = json.loads(capsys.readouterr().out)["error"]
     assert "LINE is not running" in err
     assert len(created_dirs) == 2
