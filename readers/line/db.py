@@ -7,13 +7,14 @@ import shutil
 import tempfile
 from collections.abc import Iterator
 from contextlib import contextmanager
-from datetime import datetime
 from pathlib import Path
 from typing import Any
 
 import db_reader
 import key_extractor
 
+from readers.line.extract import format_line_time as format_line_time
+from readers.line.extract import read_line_data
 from readers.line.keycache import get_line_key_cache_path, load_cached_key, save_cached_key
 from readers.settings import get_path_setting
 
@@ -117,102 +118,6 @@ def open_line_snapshot(db_path: Path, cache_path: Path | None = None) -> Iterato
             )
 
 
-def _existing_tables(conn: Any) -> set[str]:
-    return {
-        r["name"]
-        for r in conn.execute("SELECT name FROM sqlite_master WHERE type = 'table'")
-    }
-
-
-def _table_columns(conn: Any, table: str) -> set[str]:
-    return {r["name"] for r in conn.execute(f"PRAGMA table_info({table})")}
-
-
-def format_line_time(timestamp: float) -> str:
-    return datetime.fromtimestamp(timestamp).astimezone().isoformat(timespec="milliseconds")
-
-
-def _ts_ms_to_iso_and_sec(ts_ms: int | float | None) -> tuple[str, float]:
-    if ts_ms is None or ts_ms <= 0:
-        return "", 0.0
-    ts_sec = float(ts_ms) / 1000.0
-    return format_line_time(ts_sec), ts_sec
-
-
 def read_conversations(conn: Any) -> list[dict[str, Any]]:
     """Read and classify LINE 26.6 conversations from an open decrypted connection."""
-    tables = _existing_tables(conn)
-    thread_ids = (
-        {r["_threadMid"] for r in conn.execute("SELECT _threadMid FROM _squareThread")}
-        if "_squareThread" in tables
-        else set()
-    )
-    groups = (
-        {r["_chatMid"]: r["_chatName"] for r in conn.execute("SELECT _chatMid, _chatName FROM _groupChat")}
-        if "_groupChat" in tables
-        else {}
-    )
-    squares = (
-        {r["_squareChatMid"]: r["_name"] for r in conn.execute("SELECT _squareChatMid, _name FROM _squareChat")}
-        if "_squareChat" in tables
-        else {}
-    )
-    rooms = (
-        {r["_mid"] for r in conn.execute("SELECT _mid FROM _room")}
-        if "_room" in tables
-        else set()
-    )
-
-    contacts: dict[str, tuple[str | None, bool]] = {}
-    if "_contact" in tables:
-        contact_cols = _table_columns(conn, "_contact")
-        user_type_expr = "_userType" if "_userType" in contact_cols else "0 AS _userType"
-        for r in conn.execute(
-            f"SELECT _mid, _displayName, _displayNameOverridden, {user_type_expr} FROM _contact",
-        ):
-            display_name = r["_displayNameOverridden"] or r["_displayName"]
-            is_official = r["_userType"] == 2
-            contacts[r["_mid"]] = (display_name, is_official)
-
-    conversations: list[dict[str, Any]] = []
-    for r in conn.execute("SELECT _id, _lastUpdatedTime FROM _chat"):
-        cid = r["_id"]
-        if not cid:
-            raise ValueError("LINE chat row is missing its conversation id")
-        if cid in thread_ids:
-            continue
-
-        if cid in groups:
-            name = groups[cid] or cid
-            is_group = True
-            is_official = False
-        elif cid in squares:
-            name = squares[cid] or cid
-            is_group = True
-            is_official = False
-        elif cid in rooms:
-            name = "Multi-person chat"
-            is_group = True
-            is_official = False
-        elif cid in contacts:
-            cname, is_official = contacts[cid]
-            name = cname or cid
-            is_group = False
-        else:
-            name = cid
-            is_group = True
-            is_official = False
-
-        last_time, last_ts = _ts_ms_to_iso_and_sec(r["_lastUpdatedTime"])
-        conversations.append(
-            {
-                "id": cid,
-                "name": name,
-                "is_group": is_group,
-                "is_official": is_official,
-                "unread": None,
-                "last_time": last_time,
-                "last_timestamp": last_ts,
-            }
-        )
-    return conversations
+    return read_line_data(conn).conversations
