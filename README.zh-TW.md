@@ -78,7 +78,7 @@ cd <repo>
 uv run teams-reader conversations
 ```
 
-看輸出 JSON 裡的 `refresh.status` 與 `refresh.current_up_to`：它們會告訴你同步是否成功、資料新到什麼時候。若距離同一個 Teams 設定檔上次乾淨的更新（成功且沒有 `failures`）不到 `refresh_min_interval_seconds`（預設 `120` 秒，設在 `%LOCALAPPDATA%\local-message-readers\settings.toml`，設為 `0` 則每次都更新），會略過更新（`refresh.status` 為 `"skipped"` 並附帶 `refresh.reason`）。加 `--refresh` 可強制更新，加 `--no-refresh` 會一律略過（同時傳兩者會報錯）；做多步查詢時，可以在一次 `search` 中傳入多個關鍵字，或先用 `--refresh` 更新一次，後續查詢再加 `--no-refresh`。`messages` 與 `search` 都會保留最新的 `--limit` 筆結果（依由舊到新排列）並回報 `truncated`。如果有 Teams 官方匯出檔可以補更早的歷史，用 `uv run teams-reader import-export <匯出檔>` 匯入（匯入前先備份，見步驟 5）。查詢不會改變 Teams 裡的未讀狀態；但你自己在 Teams 裡打開某個對話，Teams 還是會把它標成已讀。
+看輸出 JSON 裡的 `refresh.status` 與 `refresh.current_up_to`：它們會告訴你同步是否成功、資料新到什麼時候。若距離同一個 Teams 設定檔上次乾淨的更新（成功且沒有 `failures`）不到 `refresh_min_interval_seconds`（預設 `120` 秒，設在 `%LOCALAPPDATA%\local-message-readers\settings.toml`，設為 `0` 則每次都更新），會略過更新（`refresh.status` 為 `"skipped"` 並附帶 `refresh.reason`）。加 `--refresh` 可強制更新，加 `--no-refresh` 會一律略過（同時傳兩者會報錯）；做多步查詢時，可以在一次 `search` 中傳入多個關鍵字，或先用 `--refresh` 更新一次，後續查詢再加 `--no-refresh`。`messages` 與 `search` 都會保留最新的 `--limit` 筆結果（依由舊到新排列）並回報 `truncated`。如果有 Teams 官方匯出檔可以補更早的歷史，用 `uv run teams-reader import-export <匯出檔>` 匯入（匯入前先備份，見步驟 6）。查詢不會改變 Teams 裡的未讀狀態；但你自己在 Teams 裡打開某個對話，Teams 還是會把它標成已讀。
 
 如果設定檔資料夾不在標準位置，在 `%LOCALAPPDATA%\local-message-readers\settings.toml` 設 `profile_dir`，或加 `--profile-dir` 參數。若想在 `recent` 略過雜訊對話，可在 `settings.toml` 的 `teams_exclude_conversations` 填入對話 ID；排除會在 `--limit` 之前執行，並以 `excluded_messages` 回報整個時間範圍內被排除的訊息數（`conversations`、`messages` 與 `search` 仍會回傳這些對話）。
 
@@ -95,7 +95,9 @@ uv run line-reader conversations
 
 `line-reader` 會把 LINE 加密的本機 `.edb` 資料庫（含 WAL／SHM）複製到暫存資料夾，唯讀掃描執行中的 LINE 記憶體取得金鑰，並以 Windows DPAPI 加密快取在 `%LOCALAPPDATA%\local-message-readers\line-key-cache.bin`。後續執行會優先使用快取金鑰而不再掃描記憶體，只有在金鑰失效時才會重新掃描一次。若無法自動唯一偵測 `.edb` 路徑，可在 `settings.toml` 設定 `line_db_path` 或傳入 `--db-path`。
 
-一對一對話、群組、多人聊天室、OpenChat 社群聊天室與子聊天室都會列為對話；OpenChat 討論串不會列在對話清單中，其回覆會附掛在所屬社群聊天室下並帶 `thread_id`。官方帳號會照常寫入封存，預設從 `conversations`、`search` 與 `recent` 排除，除非將 ID 列入 `line_include_official_conversations`（不列入白名單仍可用 `messages <官方帳號>` 讀取）。若想在 `recent` 略過雜訊對話，可在 `line_exclude_conversations` 填入對話 ID（在 `--limit` 之前排除並回報 `excluded_messages`）。更新節流（`refresh_min_interval_seconds`、`--refresh`、`--no-refresh`）與 `refresh.*` 輸出格式與 Teams 相同。
+一對一對話、群組、多人聊天室、OpenChat 社群聊天室與子聊天室都會列為對話；OpenChat 討論串不會列在對話清單中，其回覆會附掛在所屬社群聊天室下並帶 `thread_id`。官方帳號會照常寫入封存，預設從 `conversations`、`search` 與 `recent` 排除，除非將 ID 列入 `line_include_official_conversations`（不列入白名單仍可用 `messages <官方帳號>` 讀取）。若想在 `recent` 略過雜訊對話，可在 `line_exclude_conversations` 填入對話 ID（在 `--limit` 之前排除並回報 `excluded_messages`）。更新節流沿用 Teams 的設定。LINE 部分更新時會回報 `partial`，並保留上次成功的 `current_up_to`。
+
+LINE 的 `recent` 會從嚴格晚於 `--since` 的最早訊息開始，並保留分頁邊界上同一時間的所有訊息。要繼續讀取，原樣傳回最後一筆 `time`。更新不完整或失敗時，保留原本的游標。同名對話請從錯誤的 `alternatives` 清單選擇 ID。
 
 ### 5. Teams：下載附件（第一次登入）
 
@@ -115,7 +117,7 @@ uv run teams-reader download <message-id> --to <目的資料夾>
 
 ### 6. 每週備份
 
-Teams 會清掉舊的快取，所以封存值得備份。每週的排程會更新封存，並把共用封存檔（同時包含 Teams 與 LINE 歷史；LINE 原始資料庫不另外納入備份）與 WeChat 原始資料（含金鑰）用 7-Zip 加密備份。你要準備：
+Teams 會清掉舊的快取，所以封存值得備份。每週的排程會刷新 Teams，並把共用封存檔（同時包含 Teams 與 LINE 歷史；LINE 原始資料庫不另外納入備份）與 WeChat 原始資料（含金鑰）用 7-Zip 加密備份。你要準備：
 
 1. **7-Zip**（例如 `winget install 7zip.7zip`）。
 2. **PowerShell 7**（`pwsh`，`winget install Microsoft.PowerShell`）。

@@ -241,7 +241,7 @@ def test_line_recent_round_trips_last_time_without_gaps_or_repeats(
         arc_file,
         "recent",
         "--since",
-        "1761297245",
+        "1761297244.999",
         exclude=["c_noisy_fictional"],
     )
     assert code1 == 0
@@ -276,8 +276,7 @@ def test_line_recent_round_trips_last_time_without_gaps_or_repeats(
         exclude=["c_noisy_fictional"],
     )
     assert code2 == 0
-    # msg_open_root (earlier second) is NOT repeated; boundary msg_open_reply + same-second + later are all returned
-    assert [m["id"] for m in out2["messages"]] == ["msg_open_reply", "msg_same_sec", "msg_later"]
+    assert [m["id"] for m in out2["messages"]] == ["msg_same_sec", "msg_later"]
 
 
 def test_line_recent_exclude_and_other_commands_ignore_exclude(
@@ -353,7 +352,7 @@ def test_line_recent_exclude_and_other_commands_ignore_exclude(
     assert code_trunc == 0
     assert out_trunc["excluded_messages"] == 3
     assert out_trunc["truncated"] is True
-    assert [m["id"] for m in out_trunc["messages"]] == ["msg_open_root", "msg_open_reply"]
+    assert [m["id"] for m in out_trunc["messages"]] == ["msg_dm_1", "msg_grp_1"]
 
     # Unknown excluded conversation id is not an error
     code_unk, out_unk = _run_line(
@@ -408,6 +407,10 @@ def test_recent_subsecond_round_trip_excludes_earlier_same_second_message(tmp_pa
             "INSERT INTO _message VALUES (?, ?, ?, ?, ?, ?, ?)",
             ("msg_ms_3", "u_alice_fictional", "u_alice_fictional", 1761297000789, "Third ms", 0, None),
         )
+        conn.execute(
+            "INSERT INTO _message VALUES (?, ?, ?, ?, ?, ?, ?)",
+            ("msg_ms_3_tied", "u_alice_fictional", "u_alice_fictional", 1761297000789, "Same ms", 0, None),
+        )
     finally:
         conn.close()
 
@@ -431,9 +434,16 @@ def test_recent_subsecond_round_trip_excludes_earlier_same_second_message(tmp_pa
         "recent",
         "--since",
         by_id["msg_ms_2"]["time"],
+        "--limit",
+        "1",
         "--no-refresh",
     )
     assert code2 == 0
-    ids = [m["id"] for m in out2["messages"]]
-    assert "msg_ms_1" not in ids
-    assert ids[:2] == ["msg_ms_2", "msg_ms_3"]
+    assert out2["truncated"] is True
+    assert [m["id"] for m in out2["messages"]] == ["msg_ms_3", "msg_ms_3_tied"]
+    code3, out3 = _run_line(
+        tmp_path, monkeypatch, capsys, db_file, arc_file,
+        "recent", "--since", out2["messages"][-1]["time"], "--limit", "1", "--no-refresh",
+    )
+    assert code3 == 0
+    assert [m["id"] for m in out3["messages"]] == ["msg_dm_1"]

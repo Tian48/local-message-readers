@@ -139,6 +139,11 @@ def _official_filter_sql(
     return f"(COALESCE({conv_alias}.is_official, 0) = 0 OR {conv_id_expr} IN ({placeholders}))", included
 
 
+def _omit_conversations_sql(column: str, ids: Collection[str]) -> str:
+    placeholders = ", ".join("?" for _ in ids)
+    return f" AND {column} NOT IN ({placeholders})" if ids else ""
+
+
 def get_default_data_dir() -> Path:
     """Get the reader's user data directory; unaffected by archive path overrides."""
     base = os.environ.get("LOCALAPPDATA") or os.path.expanduser("~")
@@ -701,6 +706,7 @@ class Archive:
         *,
         exclude_official: bool = False,
         include_official_ids: Collection[str] | None = None,
+        omit_conversations: Collection[str] = (),
     ) -> list[dict[str, Any]]:
         """List conversations ordered by last message time."""
         query = "SELECT id, name, is_group, unread, last_message_time, last_message_timestamp, last_seen_in_cache FROM conversations"
@@ -718,8 +724,9 @@ class Archive:
         if official_sql:
             conditions.append(official_sql)
             params.extend(official_params)
-        if conditions:
-            query += " WHERE " + " AND ".join(conditions)
+        query += " WHERE " + " AND ".join(conditions or ["1"])
+        query += _omit_conversations_sql("id", omit_conversations)
+        params.extend(omit_conversations)
 
         query += " ORDER BY last_message_timestamp DESC, id ASC"
         if limit is not None and limit > 0:
@@ -1467,6 +1474,7 @@ class Archive:
         *,
         exclude_official: bool = False,
         include_official_ids: Collection[str] | None = None,
+        omit_conversations: Collection[str] = (),
     ) -> tuple[list[dict[str, Any]], bool]:
         """Search messages by one or more keywords (OR semantics across readable text, link targets, attachment file names and quoted content).
 
@@ -1517,6 +1525,9 @@ class Archive:
         if official_sql:
             query += f" AND {official_sql}"
             params.extend(official_params)
+
+        query += _omit_conversations_sql("m.conversation_id", omit_conversations)
+        params.extend(omit_conversations)
 
         start_ts = parse_time_bound(start, is_end=False)
         end_ts = parse_time_bound(end, is_end=True)
@@ -1588,11 +1599,15 @@ class Archive:
         *,
         exclude_official: bool = False,
         include_official_ids: Collection[str] | None = None,
+        omit_conversations: Collection[str] = (),
+        incremental: bool = False,
     ) -> tuple[list[dict[str, Any]], bool, int]:
-        """Query all messages (across all conversations) after a given time (boundary second included).
+        """Query all messages across conversations after a given time.
 
         Determined by original send time; excludes any conversation in `exclude_conversations`
         before applying `limit`. Returns (messages oldest to newest, truncated: bool, excluded_messages: int).
+        Incremental pages exclude the cursor timestamp and keep the oldest unread rows, including
+        all rows tied at the page's last timestamp so the next page can use that timestamp.
         """
         since_ts = parse_time_bound(since, is_end=False)
         if since_ts is None:
@@ -1615,41 +1630,54 @@ class Archive:
         )
         official_clause = f" AND {official_sql}" if official_sql else ""
 
-        exclude_clause = ""
-        query_params: list[Any] = [channel, since_ts]
+        comparison = ">" if incremental else ">="
+        scope = f"m.channel = ? AND m.timestamp {comparison} ?{official_clause}"
+        scope += _omit_conversations_sql("m.conversation_id", omit_conversations)
+        query_params = [channel, since_ts, *official_params, *omit_conversations]
         with closing(self._connect()) as conn:
+            if incremental:
+                conn.execute("BEGIN")
             if excluded_ids:
                 placeholders = ", ".join("?" for _ in excluded_ids)
                 excluded_count = conn.execute(
                     f"""
                     SELECT COUNT(*)
                     FROM messages m{official_join}
-                    WHERE m.channel = ? AND m.timestamp >= ? AND m.conversation_id IN ({placeholders}){official_clause}
+                    WHERE {scope} AND m.conversation_id IN ({placeholders})
                     """,
-                    (channel, since_ts, *excluded_ids, *official_params),
+                    (*query_params, *excluded_ids),
                 ).fetchone()[0]
-                exclude_clause = f" AND m.conversation_id NOT IN ({placeholders})"
+                scope += _omit_conversations_sql("m.conversation_id", excluded_ids)
                 query_params.extend(excluded_ids)
             else:
                 excluded_count = 0
 
-            query_params.extend(official_params)
-            rows = conn.execute(
-                f"""
+            select = f"""
                 SELECT m.id, m.conversation_id, m.time, m.timestamp, m.sender_id, m.sender,
                        m.is_self, m.type, m.text, m.version, m.deleted, m.edited, m.files, m.attachments, m.quoted, m.thread_id, m.sources
                 FROM messages m{official_join}
-                WHERE m.channel = ? AND m.timestamp >= ?{exclude_clause}{official_clause}
-                ORDER BY m.timestamp DESC, m.id DESC
-                LIMIT ?
-                """,
-                (*query_params, fetch_limit),
+                WHERE {scope}
+            """
+            order = "ASC" if incremental else "DESC"
+            tie_break = ", m.conversation_id" if incremental else ""
+            rows = conn.execute(
+                f"{select} ORDER BY m.timestamp {order}, m.id {order}{tie_break} LIMIT ?", (*query_params, fetch_limit)
             ).fetchall()
+            truncated = len(rows) > limit
+            if truncated and incremental and limit > 0 and rows[limit - 1]["timestamp"] == rows[limit]["timestamp"]:
+                boundary = rows[limit]["timestamp"]
+                rows = [row for row in rows if row["timestamp"] < boundary] + conn.execute(
+                    f"{select} AND m.timestamp = ? ORDER BY m.id, m.conversation_id",
+                    (*query_params, boundary),
+                ).fetchall()
+                truncated = conn.execute(
+                    f"SELECT 1 FROM messages m{official_join} WHERE {scope} AND m.timestamp > ? LIMIT 1",
+                    (*query_params, boundary),
+                ).fetchone() is not None
+            elif truncated:
+                rows = rows[:limit]
 
-        truncated = len(rows) > limit
-        if truncated:
-            rows = rows[:limit]
-
+        if not incremental:
+            rows.reverse()
         results = [_row_to_message(r, has_sources=True) for r in rows]
-        results.reverse()
         return results, truncated, excluded_count

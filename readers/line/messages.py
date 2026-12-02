@@ -65,43 +65,45 @@ def _read_thread_parents(conn: Any, tables: set[str]) -> dict[str, str]:
     }
 
 
-def _parse_metadata(raw: str | None) -> tuple[dict[str, Any], str | None]:
+def _parse_metadata(raw: str | None) -> dict[str, Any]:
     if not raw:
-        return {}, None
+        return {}
     try:
         parsed = json.loads(raw)
     except (json.JSONDecodeError, TypeError) as exc:
-        return {}, f"invalid JSON metadata ({exc})"
+        raise ValueError(f"invalid JSON metadata ({exc})") from exc
     if not isinstance(parsed, dict):
-        return {}, f"expected JSON object metadata, got {type(parsed).__name__}"
-    return parsed, None
+        raise ValueError(f"expected JSON object metadata, got {type(parsed).__name__}")
+    return parsed
 
 
 def _normalize_content(
     content_type: int,
     raw_text: str | None,
-    meta: dict[str, Any],
+    raw_metadata: str | None,
 ) -> tuple[str, str, list[str]]:
     msg_type = _CONTENT_TYPE_NAMES.get(content_type, f"type_{content_type}")
     raw = raw_text or ""
     if msg_type == "text":
         return "text", raw, []
     if msg_type == "file":
+        meta = _parse_metadata(raw_metadata)
         filename = meta.get("FILE_NAME") or meta.get("fileName")
         text = f"[file: {filename}]" if filename else "[file]"
         files = [str(filename)] if filename else []
         return "file", text, files
-    if msg_type == "link":
-        text = raw or str(meta.get("title") or meta.get("url") or meta.get("linkUrl") or "[link]")
+    if msg_type == "link" and not raw:
+        meta = _parse_metadata(raw_metadata)
+        text = str(meta.get("title") or meta.get("url") or meta.get("linkUrl") or "[link]")
         return "link", text, []
     return msg_type, raw or f"[{msg_type}]", []
 
 
-def read_messages(conn: Any) -> tuple[list[dict[str, Any]], list[str]]:
+def read_messages(conn: Any) -> tuple[list[dict[str, Any]], list[str], set[str]]:
     """Read and normalize LINE 26.6 messages, attaching OpenChat thread replies to their parent conversation."""
     tables = _existing_tables(conn)
     if "_message" not in tables:
-        return [], []
+        return [], ["LINE database is missing the _message table"], set()
 
     self_id = _read_self_id(conn, tables)
     sender_names = _load_sender_names(conn, tables)
@@ -109,18 +111,24 @@ def read_messages(conn: Any) -> tuple[list[dict[str, Any]], list[str]]:
 
     messages: list[dict[str, Any]] = []
     failures: list[str] = []
+    unavailable_conversations: set[str] = set()
     for r in conn.execute(
         "SELECT _id, _chatId, _from, _createdTime, _text, _contentType, _contentMetadata "
         "FROM _message ORDER BY _createdTime ASC, _id ASC"
     ):
         mid = r["_id"]
         chat_id = r["_chatId"]
-        if not mid or not chat_id:
+        if not chat_id:
+            failures.append(f"LINE message {mid!r} is missing a conversation id")
             continue
 
         chat_id_str = str(chat_id)
         thread_id = chat_id_str if chat_id_str in thread_parents else None
         conversation_id = thread_parents[chat_id_str] if thread_id is not None else chat_id_str
+        if not mid:
+            failures.append(f"LINE conversation {conversation_id} contains a message without an id")
+            unavailable_conversations.add(conversation_id)
+            continue
 
         sender_id = str(r["_from"]) if r["_from"] else ""
         sender = sender_names.get(sender_id) or sender_id
@@ -128,13 +136,12 @@ def read_messages(conn: Any) -> tuple[list[dict[str, Any]], list[str]]:
 
         ct_raw = r["_contentType"]
         ct = int(ct_raw) if ct_raw is not None else 0
-        meta, meta_err = _parse_metadata(r["_contentMetadata"])
-        if meta_err is not None:
-            failures.append(
-                f"LINE message {mid} in conversation {conversation_id}: {meta_err}"
-            )
+        try:
+            msg_type, text, files = _normalize_content(ct, r["_text"], r["_contentMetadata"])
+        except ValueError as exc:
+            failures.append(f"LINE message {mid} in conversation {conversation_id}: {exc}")
+            unavailable_conversations.add(conversation_id)
             continue
-        msg_type, text, files = _normalize_content(ct, r["_text"], meta)
 
         time_iso, ts_sec = _ts_ms_to_iso_and_sec(r["_createdTime"])
         msg: dict[str, Any] = {
@@ -157,4 +164,4 @@ def read_messages(conn: Any) -> tuple[list[dict[str, Any]], list[str]]:
         if thread_id is not None:
             msg["thread_id"] = thread_id
         messages.append(msg)
-    return messages, failures
+    return messages, failures, unavailable_conversations

@@ -5,59 +5,36 @@ from __future__ import annotations
 import argparse
 import json
 import sys
-from datetime import datetime
 from typing import Any
 
 from readers.archive import Archive
-from readers.line.sync import refresh_line
+from readers.line.sync import LineRefreshError, refresh_line
 from readers.refresh import add_refresh_flags, validate_refresh_flags
 from readers.settings import SETTINGS_HELP, get_setting
 from readers.settings import configure as configure_settings
 from readers.timeparse import FORMATS_HELP
 
 
-def _last_time_sort_key(conv: dict[str, Any]) -> tuple[bool, float]:
-    """Order by last_time as known instant or unknown (unknown sorts oldest and ties)."""
-    raw = conv.get("last_time")
-    try:
-        dt = datetime.fromisoformat(raw.strip()) if isinstance(raw, str) else None
-    except ValueError:
-        dt = None
-    if dt is None or dt.tzinfo is None:
-        return (False, 0.0)
-    return (True, dt.timestamp())
+class AmbiguousConversation(ValueError):
+    def __init__(self, name: str, candidates: list[dict[str, Any]]):
+        ids = ", ".join(c["id"] for c in candidates)
+        super().__init__(f"Conversation name '{name}' matches multiple conversations; specify one by id: {ids}")
+        self.alternatives = [{"id": c["id"], "last_time": c["last_time"] or None} for c in candidates]
 
 
-def resolve_conversation_with_alternatives(
-    archive: Archive, conversation_arg: str
-) -> tuple[dict[str, Any], list[dict[str, Any]]]:
-    """Resolve a LINE conversation by id or display name, returning (chosen, alternatives)."""
+def _resolve_conversation(archive: Archive, conversation_arg: str) -> dict[str, Any]:
+    """Resolve a LINE conversation by id or by an unambiguous display name."""
     conv = archive.get_conversation("line", conversation_arg)
     if conv:
-        return conv, []
+        return conv
 
     convs = archive.find_conversations_by_name("line", conversation_arg)
     if not convs:
         raise ValueError(f"Conversation not found: '{conversation_arg}'")
 
-    if len(convs) == 1:
-        return convs[0], []
-
-    if all(not c["is_group"] and c["name"] == conversation_arg for c in convs):
-        keyed = sorted(((_last_time_sort_key(c), c) for c in convs), key=lambda kc: kc[0], reverse=True)
-        if len({k for k, _ in keyed}) == len(keyed):
-            alternatives = [
-                {"id": c["id"], "last_time": c.get("last_time") or None}
-                for _, c in keyed[1:]
-            ]
-            return keyed[0][1], alternatives
-
-    details = [
-        f"- id={c['id']}, last_time={c['last_time'] or 'unknown'}, is_group={c['is_group']}"
-        for c in convs
-    ]
-    msg = f"Conversation name '{conversation_arg}' matches multiple conversations; specify one by id:\n" + "\n".join(details)
-    raise ValueError(msg)
+    if len(convs) > 1:
+        raise AmbiguousConversation(conversation_arg, convs)
+    return convs[0]
 
 
 def _format_message(m: dict[str, Any]) -> dict[str, Any]:
@@ -145,57 +122,67 @@ def _parser() -> argparse.ArgumentParser:
         required=True,
         help=(
             f"The time you last read up to: {FORMATS_HELP}; passing back the last message's `time` "
-            "is immune to time zone changes. Inclusive"
+            "is immune to time zone changes. Exclusive"
         ),
     )
-    r.add_argument("--limit", type=int, default=100, help="Maximum number of results (default 100)")
+    r.add_argument("--limit", type=int, default=100, help="Page size (default 100); includes all messages tied at the page boundary")
     return p
 
 
-def _open_and_refresh(args: argparse.Namespace) -> tuple[Archive, dict[str, Any], list[str]]:
+def _open_and_refresh(args: argparse.Namespace) -> tuple[Archive, dict[str, Any], list[str], set[str]]:
     archive = Archive(args.archive_path)
-    refresh_outcome, refresh_failures = refresh_line(
+    refresh_outcome, refresh_failures, unavailable = refresh_line(
         archive,
         db_path=args.db_path,
         force_refresh=getattr(args, "refresh", False),
         no_refresh=getattr(args, "no_refresh", False),
     )
     if refresh_outcome["status"] == "failed" and not archive.query_conversations("line"):
-        raise RuntimeError(
-            f"LINE database source error: {refresh_outcome.get('error')} (no conversations in the archive)"
-        )
-    return archive, refresh_outcome, refresh_failures
+        raise LineRefreshError(refresh_outcome, refresh_failures)
+    return archive, refresh_outcome, refresh_failures, unavailable
 
 
 def _run(args: argparse.Namespace) -> dict[str, Any]:
+    if args.limit <= 0:
+        raise ValueError("--limit must be positive")
+    if args.cmd == "messages" and args.offset < 0:
+        raise ValueError("--offset must not be negative")
+    if args.cmd == "search" and any(not kw.strip() for kw in args.keywords):
+        raise ValueError("Search keyword must not be blank")
+    archive, refresh, failures, unavailable = _open_and_refresh(args)
+    try:
+        result = _query(args, archive, unavailable)
+    except AmbiguousConversation as exc:
+        result = {"error": str(exc), "alternatives": exc.alternatives}
+    except ValueError as exc:
+        result = {"error": str(exc)}
+    return {**result, "refresh": refresh, "failures": failures}
+
+
+def _query(args: argparse.Namespace, archive: Archive, unavailable: set[str]) -> dict[str, Any]:
     if args.cmd == "conversations":
-        if args.limit <= 0:
-            raise ValueError("--limit must be positive")
-        archive, refresh_outcome, refresh_failures = _open_and_refresh(args)
         include_official = get_setting("line_include_official_conversations") or []
         convs = archive.query_conversations(
             "line",
             limit=args.limit,
             exclude_official=True,
             include_official_ids=include_official,
+            omit_conversations=unavailable,
         )
-        return {"conversations": convs, "refresh": refresh_outcome, "failures": refresh_failures}
+        return {"conversations": convs}
     if args.cmd == "messages":
-        if args.limit <= 0:
-            raise ValueError("--limit must be positive")
-        if args.offset < 0:
-            raise ValueError("--offset must not be negative")
-        archive, refresh_outcome, refresh_failures = _open_and_refresh(args)
-        conv, alternatives = resolve_conversation_with_alternatives(archive, args.conversation)
-        msgs, truncated = archive.query_messages(
-            channel="line",
-            conversation_id=conv["id"],
-            limit=args.limit,
-            offset=args.offset,
-            start=args.start,
-            end=args.end,
-        )
-        out: dict[str, Any] = {
+        conv = _resolve_conversation(archive, args.conversation)
+        msgs, truncated = [], False
+        if conv["id"] not in unavailable:
+            msgs, truncated = archive.query_messages(
+                channel="line",
+                conversation_id=conv["id"],
+                limit=args.limit,
+                offset=args.offset,
+                start=args.start,
+                end=args.end,
+            )
+        return {
             "conversation": {
                 "id": conv["id"],
                 "name": conv["name"],
@@ -203,25 +190,10 @@ def _run(args: argparse.Namespace) -> dict[str, Any]:
             },
             "truncated": truncated,
             "messages": [_format_message(m) for m in msgs],
-            "refresh": refresh_outcome,
-            "failures": refresh_failures,
         }
-        if alternatives:
-            out["alternatives"] = alternatives
-        return out
     if args.cmd == "search":
-        if args.limit <= 0:
-            raise ValueError("--limit must be positive")
-        if any(not kw.strip() for kw in args.keywords):
-            raise ValueError("Search keyword must not be blank")
         keywords = list(dict.fromkeys(args.keywords))
-        archive, refresh_outcome, refresh_failures = _open_and_refresh(args)
-
-        conv_id = None
-        alternatives: list[dict[str, Any]] = []
-        if args.conversation:
-            conv, alternatives = resolve_conversation_with_alternatives(archive, args.conversation)
-            conv_id = conv["id"]
+        conv_id = _resolve_conversation(archive, args.conversation)["id"] if args.conversation else None
 
         include_official = get_setting("line_include_official_conversations") or []
         msgs, truncated = archive.search_messages(
@@ -233,6 +205,7 @@ def _run(args: argparse.Namespace) -> dict[str, Any]:
             end=args.end,
             exclude_official=True,
             include_official_ids=include_official,
+            omit_conversations=unavailable,
         )
         out_messages = []
         for m in msgs:
@@ -246,18 +219,11 @@ def _run(args: argparse.Namespace) -> dict[str, Any]:
             "keywords": keywords,
             "truncated": truncated,
             "messages": out_messages,
-            "refresh": refresh_outcome,
-            "failures": refresh_failures,
         }
         if len(keywords) == 1:
             out["keyword"] = keywords[0]
-        if alternatives:
-            out["alternatives"] = alternatives
         return out
     if args.cmd == "recent":
-        if args.limit <= 0:
-            raise ValueError("--limit must be positive")
-        archive, refresh_outcome, refresh_failures = _open_and_refresh(args)
         excluded = get_setting("line_exclude_conversations") or []
         include_official = get_setting("line_include_official_conversations") or []
         msgs, truncated, excluded_messages = archive.query_recent_messages(
@@ -267,14 +233,14 @@ def _run(args: argparse.Namespace) -> dict[str, Any]:
             exclude_conversations=excluded,
             exclude_official=True,
             include_official_ids=include_official,
+            omit_conversations=unavailable,
+            incremental=True,
         )
         return {
             "since": args.since,
             "truncated": truncated,
             "excluded_messages": excluded_messages,
             "messages": [_format_message(m) for m in msgs],
-            "refresh": refresh_outcome,
-            "failures": refresh_failures,
         }
     raise ValueError(f"Unsupported command: {args.cmd}")
 
@@ -287,7 +253,10 @@ def main(argv: list[str] | None = None) -> int:
     try:
         configure_settings(args.settings)
         result = _run(args)
-        code = 0
+        code = int("error" in result)
+    except LineRefreshError as e:
+        result = {"error": str(e), "refresh": e.refresh, "failures": e.failures}
+        code = 1
     except Exception as e:  # noqa: BLE001
         result = {"error": str(e)}
         code = 1

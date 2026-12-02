@@ -78,7 +78,7 @@ cd <repo>
 uv run teams-reader conversations
 ```
 
-看输出 JSON 里的 `refresh.status` 和 `refresh.current_up_to`：它们会告诉你同步是否成功、数据新到什么时候。若距离同一个 Teams 配置上次干净的更新（成功且没有 `failures`）不到 `refresh_min_interval_seconds`（默认 `120` 秒，配置在 `%LOCALAPPDATA%\local-message-readers\settings.toml`，设为 `0` 则每次都更新），会跳过更新（`refresh.status` 为 `"skipped"` 并附带 `refresh.reason`）。加 `--refresh` 可强制更新，加 `--no-refresh` 会一律跳过（同时传两者会报错）；做多步查询时，可以在一次 `search` 中传入多个关键词，或先用 `--refresh` 更新一次，后续查询再加 `--no-refresh`。`messages` 和 `search` 都会保留最新的 `--limit` 条结果（按由旧到新排列）并报告 `truncated`。如果有 Teams 官方导出文件可以补充更早的历史，用 `uv run teams-reader import-export <导出文件>` 导入（导入前先备份，见第 5 步）。查询不会改变 Teams 里的未读状态；但你自己在 Teams 里打开某个会话，Teams 仍会把它标为已读。
+看输出 JSON 里的 `refresh.status` 和 `refresh.current_up_to`：它们会告诉你同步是否成功、数据新到什么时候。若距离同一个 Teams 配置上次干净的更新（成功且没有 `failures`）不到 `refresh_min_interval_seconds`（默认 `120` 秒，配置在 `%LOCALAPPDATA%\local-message-readers\settings.toml`，设为 `0` 则每次都更新），会跳过更新（`refresh.status` 为 `"skipped"` 并附带 `refresh.reason`）。加 `--refresh` 可强制更新，加 `--no-refresh` 会一律跳过（同时传两者会报错）；做多步查询时，可以在一次 `search` 中传入多个关键词，或先用 `--refresh` 更新一次，后续查询再加 `--no-refresh`。`messages` 和 `search` 都会保留最新的 `--limit` 条结果（按由旧到新排列）并报告 `truncated`。如果有 Teams 官方导出文件可以补充更早的历史，用 `uv run teams-reader import-export <导出文件>` 导入（导入前先备份，见第 6 步）。查询不会改变 Teams 里的未读状态；但你自己在 Teams 里打开某个会话，Teams 仍会把它标为已读。
 
 如果配置文件夹不在标准位置，在 `%LOCALAPPDATA%\local-message-readers\settings.toml` 里设置 `profile_dir`，或加 `--profile-dir` 参数。若想在 `recent` 跳过噪杂会话，可在 `settings.toml` 的 `teams_exclude_conversations` 填入会话 ID；排除会在 `--limit` 之前执行，并以 `excluded_messages` 报告整个时间范围内被排除的消息数（`conversations`、`messages` 和 `search` 仍会返回这些会话）。
 
@@ -95,7 +95,9 @@ uv run line-reader conversations
 
 `line-reader` 会把 LINE 加密的本地 `.edb` 数据库（含 WAL／SHM）复制到临时文件夹，只读扫描运行中的 LINE 内存获取密钥，并以 Windows DPAPI 加密缓存在 `%LOCALAPPDATA%\local-message-readers\line-key-cache.bin`。后续运行会优先使用缓存密钥而不再扫描内存，只有在密钥失效时才会重新扫描一次。如果无法自动唯一检测 `.edb` 路径，可在 `settings.toml` 设置 `line_db_path` 或传入 `--db-path`。
 
-一对一会话、群组、多人聊天室、OpenChat 社群聊天室与子聊天室都会列为会话；OpenChat 讨论串不会列在会话列表中，其回复会附挂在所属社群聊天室下并带 `thread_id`。官方账号会照常写入归档，默认从 `conversations`、`search` 和 `recent` 排除，除非将 ID 列入 `line_include_official_conversations`（不列入白名单仍可用 `messages <官方账号>` 读取）。若想在 `recent` 跳过噪杂会话，可在 `line_exclude_conversations` 填入会话 ID（在 `--limit` 之前排除并报告 `excluded_messages`）。更新节流（`refresh_min_interval_seconds`、`--refresh`、`--no-refresh`）与 `refresh.*` 输出格式与 Teams 相同。
+一对一会话、群组、多人聊天室、OpenChat 社群聊天室与子聊天室都会列为会话；OpenChat 讨论串不会列在会话列表中，其回复会附挂在所属社群聊天室下并带 `thread_id`。官方账号会照常写入归档，默认从 `conversations`、`search` 和 `recent` 排除，除非将 ID 列入 `line_include_official_conversations`（不列入白名单仍可用 `messages <官方账号>` 读取）。若想在 `recent` 跳过噪杂会话，可在 `line_exclude_conversations` 填入会话 ID（在 `--limit` 之前排除并报告 `excluded_messages`）。更新节流沿用 Teams 的设置。LINE 部分更新时会报告 `partial`，并保留上次成功的 `current_up_to`。
+
+LINE 的 `recent` 会从严格晚于 `--since` 的最早消息开始，并保留分页边界上同一时间的所有消息。要继续读取，原样传回最后一条 `time`。更新不完整或失败时，保留原来的游标。同名会话请从错误的 `alternatives` 列表中选择 ID。
 
 ### 5. Teams：下载附件（第一次登录）
 
@@ -115,7 +117,7 @@ uv run teams-reader download <message-id> --to <目标文件夹>
 
 ### 6. 每周备份
 
-Teams 会清理旧缓存，所以归档值得备份。每周的计划任务会更新归档，并把共用归档文件（同时包含 Teams 与 LINE 历史；LINE 原始数据库不另外纳入备份）和微信原始数据（含密钥）用 7-Zip 加密备份。你需要准备：
+Teams 会清理旧缓存，所以归档值得备份。每周的计划任务会刷新 Teams，并把共用归档文件（同时包含 Teams 与 LINE 历史；LINE 原始数据库不另外纳入备份）和微信原始数据（含密钥）用 7-Zip 加密备份。你需要准备：
 
 1. **7-Zip**（例如 `winget install 7zip.7zip`）。
 2. **PowerShell 7**（`pwsh`，`winget install Microsoft.PowerShell`）。

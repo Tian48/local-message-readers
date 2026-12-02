@@ -40,7 +40,8 @@ In the commands below, `<repo>` is the folder where you cloned this repository. 
   - Conversations & threads: 1:1, groups, multi-person rooms, OpenChat rooms and OpenChat sub-talks are conversations (`is_group` is true for everything except 1:1); OpenChat threads (`_squareThread`) are not conversations, and their replies are attached to the parent OpenChat room with `thread_id`.
   - Official accounts: detected from `_contact._userType` and archived normally, then excluded from `conversations`, `search`, and `recent` unless listed in `line_include_official_conversations` (`messages <official>` still reads them by name or id without the allow list). `line_exclude_conversations` excludes chosen conversation ids from `recent` before `--limit` is applied, and `recent` always emits `excluded_messages`.
   - Refresh: shares `readers/refresh.py` (`refresh_min_interval_seconds`, `--refresh`, `--no-refresh`, `refresh.status`, `refresh.reason`, `refresh.current_up_to`), keyed per `(channel, profile)`.
-  - Smoke test: set `line = true` under `[smoke]` in the settings file with LINE Desktop logged in, then run `uv run pytest tests/test_line_smoke.py`.
+  - Incremental reads: LINE `recent` returns the oldest messages strictly after `--since`, including all messages tied at the page boundary. Pass the last `time` unchanged to continue. Keep the previous cursor if refresh is partial or failed. An ambiguous conversation name returns an error with `alternatives`; retry using an id.
+  - Smoke test: set `line = true` and `line_conversation_id` to a reference conversation with known messages under `[smoke]`, then run `uv run pytest tests/test_line_smoke.py` with LINE Desktop logged in.
   - Install: `uv sync`. The upstream `line-summary` is pinned at `52bbec9` via a packaging fork in `[tool.uv.sources]` in `pyproject.toml` (ADR-0012).
 
 ## Settings file

@@ -15,7 +15,8 @@ from conftest import settings_args, write_settings
 import key_extractor
 from readers.archive import Archive
 from readers.line.cli import main as line_main
-from readers.refresh import RefreshOutcome, profile_key
+from readers.line.sync import LineIngestOutcome
+from readers.refresh import profile_key
 from tests.test_line_conversations import TEST_PASSPHRASE, _create_encrypted_line_db
 
 TZ = timezone(timedelta(hours=8))
@@ -234,11 +235,11 @@ def test_failed_refresh_outcome_clears_token_and_next_run_refreshes(
     earlier_ok = t0.isoformat(timespec="seconds")
     arc_path, _db_file, settings = _seed_line_archive(tmp_path, 120, t0)
 
-    # First query forces a refresh that fails cleanly via RefreshOutcome(success=False)
+    # First query forces a refresh that returns a failed outcome.
     with (
         patch(
             "readers.line.sync.ingest_line",
-            return_value=RefreshOutcome(success=False, failures=["db locked"], error="db locked"),
+            return_value=LineIngestOutcome(success=False, failures=["db locked"], error="db locked"),
         ),
         patch("readers.line.sync._now", return_value=t0 + timedelta(seconds=10)),
     ):
@@ -292,6 +293,8 @@ def test_failed_refresh_exception_clears_token_and_next_run_refreshes(
 
     assert code1 == 1
     assert "LINE is not running" in out1["error"]
+    assert out1["refresh"]["status"] == "failed"
+    assert out1["refresh"]["current_up_to"] == earlier_ok
     assert Archive(db_path=arc_path).get_clean_refresh("line") is None
     assert Archive(db_path=arc_path).get_data_current_up_to("line") == earlier_ok
 
@@ -310,6 +313,24 @@ def test_failed_refresh_exception_clears_token_and_next_run_refreshes(
     assert len(out2["conversations"]) == 5
 
 
+def test_missing_source_clears_token_before_database_returns(tmp_path, monkeypatch, capsys):
+    t0 = datetime(2026, 11, 20, 9, 0, 0, tzinfo=TZ)
+    archive_path, db_file, settings = _seed_line_archive(tmp_path, 120, t0)
+    absent = db_file.with_suffix(".offline")
+    db_file.rename(absent)
+    with patch("readers.line.sync._now", return_value=t0 + timedelta(seconds=10)):
+        assert Archive(archive_path).get_clean_refresh("line") is not None
+        code, out = _run_line("conversations", "--refresh", settings_file=settings, archive_path=archive_path, capsys=capsys)
+        assert code == 1
+        assert out["refresh"]["status"] == "failed"
+        assert Archive(archive_path).get_clean_refresh("line") is None
+        absent.rename(db_file)
+        monkeypatch.setattr(key_extractor, "extract_key", lambda *_args, **_kwargs: TEST_PASSPHRASE)
+        code, out = _run_line("conversations", settings_file=settings, archive_path=archive_path, capsys=capsys)
+    assert code == 0
+    assert out["refresh"]["status"] == "ok"
+
+
 def test_failed_refresh_with_empty_archive_returns_error(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
@@ -320,7 +341,7 @@ def test_failed_refresh_with_empty_archive_returns_error(
 
     with patch(
         "readers.line.sync.ingest_line",
-        return_value=RefreshOutcome(success=False, failures=["corrupt db"], error="corrupt db"),
+        return_value=LineIngestOutcome(success=False, failures=["corrupt db"], error="corrupt db"),
     ):
         code, out = _run_line("conversations", settings_file=settings, archive_path=arc_path, capsys=capsys)
 
@@ -385,7 +406,7 @@ def test_current_up_to_reflects_last_successful_line_merge(
     # Failed forced refresh must not alter current_up_to
     with patch(
         "readers.line.sync.ingest_line",
-        return_value=RefreshOutcome(success=False, error="decrypt failed"),
+        return_value=LineIngestOutcome(success=False, error="decrypt failed"),
     ):
         code2, out2 = _run_line(
             "conversations",

@@ -265,18 +265,18 @@ def test_limit_truncated_unknown_and_ambiguous_name_resolution(tmp_path, monkeyp
     assert limited["truncated"] is True
     assert [m["id"] for m in limited["messages"]] == ["msg_bob_5", "msg_bob_6"]
 
-    # Ambiguous 1:1 name with distinct last_time resolves to newest and emits alternatives
-    assert line_main(["--settings", str(settings_file), "messages", "Alice Fictional"]) == 0
+    # An ambiguous 1:1 name requires an explicit id even when last_time differs.
+    assert line_main(["--settings", str(settings_file), "messages", "Alice Fictional"]) == 1
     ambig_1to1 = json.loads(capsys.readouterr().out)
-    assert ambig_1to1["conversation"]["id"] == "u_alice_2"
-    assert [m["id"] for m in ambig_1to1["messages"]] == ["msg_alice_2"]
-    assert [a["id"] for a in ambig_1to1["alternatives"]] == ["u_alice_1"]
+    assert {a["id"] for a in ambig_1to1["alternatives"]} == {"u_alice_1", "u_alice_2"}
+    assert "messages" not in ambig_1to1
 
     # Ambiguous group name returns JSON error (exit 1)
     assert line_main(["--settings", str(settings_file), "messages", "Duplicate Group"]) == 1
     group_err = json.loads(capsys.readouterr().out)
     assert "c_group_dup_1" in group_err["error"]
     assert "c_group_dup_2" in group_err["error"]
+    assert {a["id"] for a in group_err["alternatives"]} == {"c_group_dup_1", "c_group_dup_2"}
 
     # Unknown conversation returns JSON error (exit 1)
     assert line_main(["--settings", str(settings_file), "messages", "No Such Conversation"]) == 1
@@ -289,6 +289,14 @@ def test_malformed_metadata_records_failure_and_skips_clean_refresh_token(tmp_pa
 
     db_file = tmp_path / "line_fictional.edb"
     _create_line_messages_db(db_file)
+    archive_path = tmp_path / "archive.db"
+    settings_file = write_settings(tmp_path, archive_path=archive_path, line_db_path=db_file)
+    monkeypatch.setattr(key_extractor, "extract_key", lambda *_args, **_kwargs: TEST_PASSPHRASE)
+    args = ["--settings", str(settings_file)]
+    assert line_main([*args, "messages", "u_bob_fictional"]) == 0
+    previous = json.loads(capsys.readouterr().out)
+    assert previous["refresh"]["status"] == "ok"
+    assert previous["messages"]
     conn = _open_encrypted_rw(db_file)
     try:
         conn.execute(
@@ -299,22 +307,26 @@ def test_malformed_metadata_records_failure_and_skips_clean_refresh_token(tmp_pa
             "INSERT INTO _message VALUES (?, ?, ?, ?, ?, ?, ?)",
             ("msg_bob_non_obj", "u_bob_fictional", "u_bob_fictional", 1761297070000, None, 14, "[1, 2]"),
         )
+        conn.execute(
+            "INSERT INTO _message VALUES (?, ?, ?, ?, ?, ?, ?)",
+            ("msg_alice_text", "u_alice_2", "u_alice_2", 1761297071000, "Readable text", 0, "{broken"),
+        )
     finally:
         conn.close()
 
-    archive_path = tmp_path / "archive.db"
-    settings_file = write_settings(tmp_path, archive_path=archive_path, line_db_path=db_file)
-    monkeypatch.setattr(key_extractor, "extract_key", lambda *_args, **_kwargs: TEST_PASSPHRASE)
-
-    code = line_main(["--settings", str(settings_file), "messages", "u_bob_fictional"])
+    code = line_main([*args, "--refresh", "messages", "u_bob_fictional"])
     assert code == 0
     payload = json.loads(capsys.readouterr().out)
     assert len(payload["failures"]) == 2
     assert any("msg_bob_bad_json" in f for f in payload["failures"])
     assert any("msg_bob_non_obj" in f for f in payload["failures"])
-    msg_ids = {m["id"] for m in payload["messages"]}
-    assert "msg_bob_bad_json" not in msg_ids
-    assert "msg_bob_non_obj" not in msg_ids
+    assert payload["messages"] == []
+    assert payload["refresh"]["status"] == "partial"
+    assert payload["refresh"]["current_up_to"] == previous["refresh"]["current_up_to"]
+    assert line_main([*args, "recent", "--since", "0"]) == 0
+    recent = json.loads(capsys.readouterr().out)
+    assert all(m["conversation_id"] != "u_bob_fictional" for m in recent["messages"])
+    assert any(m["id"] == "msg_alice_text" for m in recent["messages"])
     # Rule A2: refresh with failures must not leave a clean-refresh token
     assert Archive(archive_path).get_clean_refresh("line") is None
 

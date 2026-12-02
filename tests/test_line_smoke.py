@@ -20,8 +20,9 @@ from conftest import real_smoke_settings, settings_args
 
 from readers.line.db import TEMP_PREFIX
 
+SMOKE_SETTINGS = real_smoke_settings()
 pytestmark = pytest.mark.skipif(
-    real_smoke_settings().get("line") is not True,
+    SMOKE_SETTINGS.get("line") is not True,
     reason="Set line = true under [smoke] in settings.toml and ensure LINE Desktop is logged in",
 )
 
@@ -79,10 +80,13 @@ def test_conversations_messages_search_recent(tmp_path: Path) -> None:
         assert REQUIRED_CONVERSATION_KEYS <= conv.keys()
         assert conv["id"]
 
-    code, out = _run_cli(archive_path, "messages", convs[0]["id"], "--limit", "20")
+    reference = SMOKE_SETTINGS.get("line_conversation_id")
+    assert reference, "Set line_conversation_id under [smoke] to a conversation with known messages"
+    code, out = _run_cli(archive_path, "messages", reference, "--limit", "20")
     assert code == 0, out
-    assert out["conversation"]["id"] == convs[0]["id"]
+    assert out["conversation"]["id"] == reference
     assert out["refresh"]["status"] in {"ok", "skipped"}
+    assert out["messages"], "The reference conversation must return messages"
     _assert_messages(out["messages"])
 
     # U+7684, a very common Chinese character, so a search over real data is likely to hit

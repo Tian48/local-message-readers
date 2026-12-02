@@ -81,7 +81,8 @@ Date parameter format: `--start 2026-01-01`, `--since "2026-01-01 09:00:00"` (ma
 - 1:1 chats, groups, multi-person rooms, OpenChat rooms, and OpenChat sub-talks appear as conversations; OpenChat discussion threads do not appear in `conversations`, and their replies are attached to the parent OpenChat room with `thread_id` (present on thread replies, absent on main-timeline messages).
 - Official accounts are archived normally and excluded from `conversations`, `search`, and `recent` unless listed in `line_include_official_conversations` in `settings.toml`. You can still read an official account directly via `line-reader messages <name or id>` without adding it to the allow list.
 - `line_exclude_conversations` excludes noisy conversations from `recent` before `--limit` is applied (`excluded_messages` is always emitted).
-- Same-name 1:1 resolution (`alternatives`) and ambiguous group errors follow the same rules as Teams. Media/file `download` is not supported for LINE.
+- An ambiguous LINE conversation name returns an error with candidate IDs and times in `alternatives`. Select the intended conversation by ID.
+- LINE `recent` keeps the oldest messages strictly after the cursor and may exceed `--limit` to include all messages tied at the page boundary. Continue with the last `time` unchanged. If refresh reports `partial` or `failed`, keep the previous cursor and retry after the failures are resolved. Media/file `download` is not supported for LINE.
 
 ## Maintenance and upgrades
 

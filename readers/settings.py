@@ -32,6 +32,7 @@ _SCHEMA = {
     "smoke": {
         "wechat": bool,
         "line": bool,
+        "line_conversation_id": str,
         "teams_group_id": str,
         "teams_second_id": str,
         "teams_group_name": str,
