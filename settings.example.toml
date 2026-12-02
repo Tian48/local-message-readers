@@ -11,6 +11,9 @@ archive_path = "D:/example/local-message-readers/archive.db"
 # Teams personal profile folder (WV2Profile_tfl). Default: the standard Teams location (--profile-dir wins).
 profile_dir = "C:/Users/example/AppData/Local/Packages/MSTeams_8wekyb3d8bbwe/LocalCache/Microsoft/MSTeams/EBWebView/WV2Profile_tfl"
 
+# LINE Desktop local database file (.edb). Default: auto-detected under %LOCALAPPDATA%\LINE\Data\db (--db-path wins). Optional.
+line_db_path = "C:/Users/example/AppData/Local/LINE/Data/db/example.edb"
+
 # Folder that receives the encrypted weekly backup; it must already exist (--dest wins). Required for backups.
 backup_dest = "D:/example/backups/local-message-readers"
 
