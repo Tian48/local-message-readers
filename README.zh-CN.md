@@ -2,6 +2,12 @@
 
 [English](README.md) | [繁體中文](README.zh-TW.md) | [简体中文](README.zh-CN.md)
 
+[![CI](https://github.com/sean3808/local-message-readers/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/sean3808/local-message-readers/actions/workflows/ci.yml)
+[![Release](https://img.shields.io/github/v/release/sean3808/local-message-readers)](https://github.com/sean3808/local-message-readers/releases/latest)
+[![License: MIT](https://img.shields.io/github/license/sean3808/local-message-readers)](LICENSE)
+![Python 3.13+](https://img.shields.io/badge/python-3.13%2B-3776AB)
+![Platform: Windows](https://img.shields.io/badge/platform-Windows-0078D6)
+
 local-message-readers 让你电脑上的 AI agent 直接读取你的 WeChat（微信）和 Microsoft Teams 聊天内容，不用再手动复制粘贴。它包含两个命令行工具 `wechat-reader` 和 `teams-reader`，把会话以 JSON 输出；另附一份现成的 agent skill（`message-reader`），告诉 agent 该怎么使用它们。
 
 ## 这是什么、为什么做

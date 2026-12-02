@@ -2,6 +2,12 @@
 
 [English](README.md) | [Traditional Chinese (zh-TW)](README.zh-TW.md) | [Simplified Chinese (zh-CN)](README.zh-CN.md)
 
+[![CI](https://github.com/sean3808/local-message-readers/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/sean3808/local-message-readers/actions/workflows/ci.yml)
+[![Release](https://img.shields.io/github/v/release/sean3808/local-message-readers)](https://github.com/sean3808/local-message-readers/releases/latest)
+[![License: MIT](https://img.shields.io/github/license/sean3808/local-message-readers)](LICENSE)
+![Python 3.13+](https://img.shields.io/badge/python-3.13%2B-3776AB)
+![Platform: Windows](https://img.shields.io/badge/platform-Windows-0078D6)
+
 local-message-readers lets an AI agent on your own Windows PC read your WeChat and Microsoft Teams chats directly, instead of you copying and pasting messages into the conversation. It has two command-line tools, `wechat-reader` and `teams-reader`, that print conversations as JSON, plus a ready-made agent skill (`message-reader`) that tells an agent how to use them.
 
 ## What it is and why
