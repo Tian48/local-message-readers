@@ -11,6 +11,7 @@ import pytest
 from conftest import write_settings
 
 import key_extractor
+from readers.archive import Archive
 from readers.line.cli import main as line_main
 
 TEST_PASSPHRASE = "0123456789abcdef0123456789abcdef"
@@ -447,3 +448,32 @@ def test_recent_subsecond_round_trip_excludes_earlier_same_second_message(tmp_pa
     )
     assert code3 == 0
     assert [m["id"] for m in out3["messages"]] == ["msg_dm_1"]
+
+
+def test_recent_repairs_cursor_for_older_archived_message_time(tmp_path, monkeypatch, capsys):
+    archive_path = tmp_path / "archive.db"
+    db_path = tmp_path / "unused.edb"
+    Archive(archive_path).ingest_messages(
+        "line",
+        [{
+            "id": "old_line_message",
+            "conversation_id": "u_fictional",
+            "time": "2025-10-24T17:10:00+08:00",
+            "timestamp": 1761297000.123,
+        }],
+        source="local",
+    )
+    code, page = _run_line(
+        tmp_path, monkeypatch, capsys, db_path, archive_path,
+        "recent", "--since", "1761297000", "--no-refresh",
+    )
+    assert code == 0
+    assert [row["id"] for row in page["messages"]] == ["old_line_message"]
+    cursor = page["messages"][-1]["time"]
+    assert ".123" in cursor
+    code, next_page = _run_line(
+        tmp_path, monkeypatch, capsys, db_path, archive_path,
+        "recent", "--since", cursor, "--no-refresh",
+    )
+    assert code == 0
+    assert next_page["messages"] == []

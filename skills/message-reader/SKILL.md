@@ -75,7 +75,7 @@ Date parameter format: `--start 2026-01-01`, `--since "2026-01-01 09:00:00"` (ma
 
 **How it works**: `line-reader` reads LINE Desktop's encrypted local `.edb` database (plus WAL/SHM) into the same cumulative `archive.db` (`channel="line"`, `source="local"`), and caches the database key encrypted with Windows DPAPI in `line-key-cache.bin` next to the archive. Once cached, LINE Desktop does not need to be running; if the key stops working, `line-reader` rescans LINE's running process memory once.
 
-**Freshness & refresh**: follows the same `refresh.status`, `refresh.reason`, `refresh.current_up_to`, `refresh_min_interval_seconds`, `--refresh`, and `--no-refresh` contract as Teams. For multi-step LINE investigations, refresh once with `--refresh` and pass `--no-refresh` for follow-up queries while citing `refresh.current_up_to`. For `recent`, pass `--refresh` so a throttle skip never leaves unmerged messages behind the watermark.
+**Freshness & refresh**: LINE uses the Teams throttle settings and also reports `refresh.status: "partial"` when some rows could not be read. A partial refresh retains the last successful `refresh.current_up_to`. For multi-step LINE investigations, refresh once with `--refresh` and pass `--no-refresh` for follow-up queries while citing `refresh.current_up_to`. Start a new `recent` read with `--refresh` before paging through the archive.
 
 **Conversations, threads & official accounts**:
 - 1:1 chats, groups, multi-person rooms, OpenChat rooms, and OpenChat sub-talks appear as conversations; OpenChat discussion threads do not appear in `conversations`, and their replies are attached to the parent OpenChat room with `thread_id` (present on thread replies, absent on main-timeline messages).

@@ -128,12 +128,15 @@ def _table_columns(conn: Any, table: str) -> set[str]:
     return {r["name"] for r in conn.execute(f"PRAGMA table_info({table})")}
 
 
+def format_line_time(timestamp: float) -> str:
+    return datetime.fromtimestamp(timestamp).astimezone().isoformat(timespec="milliseconds")
+
+
 def _ts_ms_to_iso_and_sec(ts_ms: int | float | None) -> tuple[str, float]:
     if ts_ms is None or ts_ms <= 0:
         return "", 0.0
     ts_sec = float(ts_ms) / 1000.0
-    iso = datetime.fromtimestamp(ts_sec).astimezone().isoformat(timespec="milliseconds")
-    return iso, ts_sec
+    return format_line_time(ts_sec), ts_sec
 
 
 def read_conversations(conn: Any) -> list[dict[str, Any]]:

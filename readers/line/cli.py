@@ -8,6 +8,7 @@ import sys
 from typing import Any
 
 from readers.archive import Archive
+from readers.line.db import format_line_time
 from readers.line.sync import LineRefreshError, refresh_line
 from readers.refresh import add_refresh_flags, validate_refresh_flags
 from readers.settings import SETTINGS_HELP, get_setting
@@ -42,7 +43,7 @@ def _format_message(m: dict[str, Any]) -> dict[str, Any]:
     out: dict[str, Any] = {
         "id": m["id"],
         "conversation_id": m["conversation_id"],
-        "time": m["time"],
+        "time": format_line_time(ts) if ts > 0 else m["time"],
         "timestamp": int(ts) if ts == int(ts) else ts,
         "sender_id": m["sender_id"],
         "sender": m["sender"],
