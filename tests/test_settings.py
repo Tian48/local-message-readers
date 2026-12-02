@@ -68,6 +68,7 @@ def test_missing_explicit_file_names_the_file(tmp_path):
         ('backup_dst = "x"\n', "backup_dst"),
         ('backup_dest = 5\n', "backup_dest"),
         ('[smoke]\nwechat = "yes"\n', "smoke.wechat"),
+        ('[smoke]\nline = "yes"\n', "smoke.line"),
         ('[smoke]\nteams_group_idd = "x"\n', "smoke.teams_group_idd"),
         ('smoke = "x"\n', "smoke"),
         ('refresh_min_interval_seconds = -1\n', "refresh_min_interval_seconds"),

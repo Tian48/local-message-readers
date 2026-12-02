@@ -2,13 +2,13 @@
 
 [English](README.md) | [繁體中文](README.zh-TW.md) | [简体中文](README.zh-CN.md)
 
-local-message-readers 让你电脑上的 AI agent 直接读取你的 WeChat（微信）和 Microsoft Teams 聊天内容，不用再手动复制粘贴。它包含两个命令行工具 `wechat-reader` 和 `teams-reader`，把会话以 JSON 输出；另附一份现成的 agent skill（`message-reader`），告诉 agent 该怎么使用它们。
+local-message-readers 让你电脑上的 AI agent 直接读取你的 WeChat（微信）、Microsoft Teams 和 LINE 聊天内容，不用再手动复制粘贴。它包含三个命令行工具 `wechat-reader`、`teams-reader` 和 `line-reader`，把会话以 JSON 输出；另附一份现成的 agent skill（`message-reader`），告诉 agent 该怎么使用它们。
 
 ## 这是什么、为什么做
 
-工作上的消息经常留在微信和 Teams 里，以前想交给 agent 看，只能自己先复制出来。这两个 reader 会打开桌面版软件本来就存放在你电脑上的数据，回答四个问题：有哪些会话、某个会话里有什么、哪些消息包含某个关键词、从某个时间点之后有什么新消息。
+工作上的消息经常留在微信、Teams 和 LINE 里，以前想交给 agent 看，只能自己先复制出来。这三个 reader 会打开桌面版软件本来就存放在你电脑上的数据，回答四个问题：有哪些会话、某个会话里有什么、哪些消息包含某个关键词、从某个时间点之后有什么新消息。
 
-Teams 的缓存只保留最近一段时间的消息，所以 `teams-reader` 还会另外维护一份本地归档：每次查询先把 Teams 缓存合并进一个 SQLite 文件，Teams 清理之后消息依然留在归档里。更早的历史可以导入 Teams 官方导出文件来补充。
+Teams 的缓存只保留最近一段时间的消息，而 LINE 桌面版也不保证换电脑后历史消息都会回来，所以 `teams-reader` 和 `line-reader` 共用一份本地归档：每次查询先把本地数据合并进一个 SQLite 文件，之后消息依然留在归档里。更早的 Teams 历史可以导入 Teams 官方导出文件来补充。
 
 ## 限制
 
@@ -16,11 +16,11 @@ Teams 的缓存只保留最近一段时间的消息，所以 `teams-reader` 还�
 - **只读不写。** 没有任何发送、修改或删除消息的功能。
 - **Teams 只支持个人版账号。** 公司或学校的工作账号消息读不到。
 - **只能读到这台电脑上已有的数据。** 桌面版软件关着或退出登录期间，那段时间的消息不会自动补回；请先在手机和桌面版之间同步聊天记录。reader 无法判断数据是否完整，重要时请拿最新一条消息和手机对照。
-- **不支持：** 部分微信通话状态，以及微信 4.x 加密的 `.dat` 图片（`wechat-reader download` 会报告 `encrypted_unsupported`，不会尝试解密）。
+- **不支持：** 部分微信通话状态、微信 4.x 加密的 `.dat` 图片（`wechat-reader download` 会报告 `encrypted_unsupported`，不会尝试解密），以及 LINE 媒体／文件下载。
 
 ## 安装（给非开发者）
 
-你需要一台 Windows 11 电脑、至少登录过一次的微信和/或 Teams 桌面版，以及安装时可用的网络（依赖包从 GitHub 下载）。不需要自己装 Python，uv 会自动安装合适的版本。
+你需要一台 Windows 11 电脑、至少登录过一次的微信、Teams 和／或 LINE 桌面版，以及安装时可用的网络（依赖包从 GitHub 下载）。不需要自己装 Python，uv 会自动安装合适的版本。
 
 下面所有命令都输入在 PowerShell 里（开始菜单输入 `PowerShell` 后回车）。
 
@@ -41,8 +41,8 @@ Teams 的缓存只保留最近一段时间的消息，所以 `teams-reader` 还�
    uv sync
    ```
 
-4. 确认可以运行：`uv run wechat-reader --help` 和 `uv run teams-reader --help` 都应该打印出使用说明。
-5. 把 reader 安装成任何文件夹都能运行的命令：`uv tool install <repo>`。之后 `wechat-reader --help` 和 `teams-reader --help` 在哪里都能运行。更新代码后，运行 `uv tool install --reinstall <repo>`，命令才会用到新版。
+4. 确认可以运行：`uv run wechat-reader --help`、`uv run teams-reader --help` 和 `uv run line-reader --help` 都应该打印出使用说明。
+5. 把 reader 安装成任何文件夹都能运行的命令：`uv tool install <repo>`。之后 `wechat-reader --help`、`teams-reader --help` 和 `line-reader --help` 在哪里都能运行。更新代码后，运行 `uv tool install --reinstall <repo>`，命令才会用到新版。
 
 可选：把 `<repo>` 里的 `settings.example.toml` 复制为 `%LOCALAPPDATA%\local-message-readers\settings.toml`，只填你需要的值（如果你原本在 `<repo>` 放了 `settings.toml`，请把它移过去；`<repo>` 里的副本不会再被读取）。每个字段都是可选的，文件里有各字段的说明。字段名拼错会让命令停下并指出是哪个字段。每个命令也支持 `--settings <文件>` 改读其他设置文件。
 
@@ -84,7 +84,20 @@ uv run teams-reader conversations
 
 按显示名称查询会话时，如果有多个一对一会话同名且 `last_time` 各自不同，`teams-reader` 会自动选取最新的一条，并把其余候选列在 `alternatives`（`[{id, last_time}]`）；如果其中包含群组或有两个 `last_time` 相同，仍会返回错误并列出各个 `id` 供指定。
 
-### 4. Teams：下载附件（第一次登录）
+### 4. LINE：第一次同步
+
+请在 LINE 桌面版开着、已登录的情况下，运行一次：
+
+```powershell
+cd <repo>
+uv run line-reader conversations
+```
+
+`line-reader` 会把 LINE 加密的本地 `.edb` 数据库（含 WAL／SHM）复制到临时文件夹，只读扫描运行中的 LINE 内存获取密钥，并以 Windows DPAPI 加密缓存在 `%LOCALAPPDATA%\local-message-readers\line-key-cache.bin`。后续运行会优先使用缓存密钥而不再扫描内存，只有在密钥失效时才会重新扫描一次。如果无法自动唯一检测 `.edb` 路径，可在 `settings.toml` 设置 `line_db_path` 或传入 `--db-path`。
+
+一对一会话、群组、多人聊天室、OpenChat 社群聊天室与子聊天室都会列为会话；OpenChat 讨论串不会列在会话列表中，其回复会附挂在所属社群聊天室下并带 `thread_id`。官方账号会照常写入归档，默认从 `conversations`、`search` 和 `recent` 排除，除非将 ID 列入 `line_include_official_conversations`（不列入白名单仍可用 `messages <官方账号>` 读取）。若想在 `recent` 跳过噪杂会话，可在 `line_exclude_conversations` 填入会话 ID（在 `--limit` 之前排除并报告 `excluded_messages`）。更新节流（`refresh_min_interval_seconds`、`--refresh`、`--no-refresh`）与 `refresh.*` 输出格式与 Teams 相同。
+
+### 5. Teams：下载附件（第一次登录）
 
 消息 JSON 会列出每个附件的 `name` 和 `url`。要下载文件，执行：
 
@@ -100,9 +113,9 @@ uv run teams-reader download <message-id> --to <目标文件夹>
 - 凭据保存在 `%LOCALAPPDATA%\local-message-readers\graph-token-cache.bin`，用 DPAPI 加密并绑定你的 Windows 用户。
 - **要从这台电脑上移除凭据**，删除那个文件。**要撤销授权本身**，打开 Microsoft 账户的隐私页面，进入“应用和服务”，移除 Microsoft Graph Command Line Tools。
 
-### 5. 每周备份
+### 6. 每周备份
 
-Teams 会清理旧缓存，所以归档值得备份。每周的计划任务会更新归档，并把 Teams 归档和微信原始数据（含密钥）用 7-Zip 加密备份。你需要准备：
+Teams 会清理旧缓存，所以归档值得备份。每周的计划任务会更新归档，并把共用归档文件（同时包含 Teams 与 LINE 历史；LINE 原始数据库不另外纳入备份）和微信原始数据（含密钥）用 7-Zip 加密备份。你需要准备：
 
 1. **7-Zip**（例如 `winget install 7zip.7zip`）。
 2. **PowerShell 7**（`pwsh`，`winget install Microsoft.PowerShell`）。
@@ -126,7 +139,7 @@ Teams 会清理旧缓存，所以归档值得备份。每周的计划任务会�
 
 ## 让 agent 使用
 
-`skills/message-reader/` 里的 skill 教 agent 查询微信和 Teams、确认数据新鲜度、处理重名会话，并在数据可能不完整时提醒你。请让你的 agent 能看到这个文件夹：
+`skills/message-reader/` 里的 skill 教 agent 查询微信、Teams 和 LINE、确认数据新鲜度、处理重名会话，并在数据可能不完整时提醒你。请让你的 agent 能看到这个文件夹：
 
 - **Claude Code：** 在你要使用它的项目或用户目录的 skills 文件夹里创建链接：
 
@@ -136,7 +149,7 @@ Teams 会清理旧缓存，所以归档值得备份。每周的计划任务会�
 
 - **其他 agent：** 让 agent 读取 `skills/message-reader/SKILL.md`，或把内容粘贴进 agent 的指令里。
 
-在任何其他文件夹里，agent 都用已安装的命令 `wechat-reader ...` 和 `teams-reader ...` 运行 reader（第 1 步的第 5 项）。仍要告诉它 `<repo>` 在哪里。查询输出会写进 `<repo>/fixtures/local/`，git 会忽略这个文件夹。每个命令和参数的完整说明在 `AGENTS.md`。
+在任何其他文件夹里，agent 都用已安装的命令 `wechat-reader ...`、`teams-reader ...` 和 `line-reader ...` 运行 reader（第 1 步的第 5 项）。仍要告诉它 `<repo>` 在哪里。查询输出会写进 `<repo>/fixtures/local/`，git 会忽略这个文件夹。每个命令和参数的完整说明在 `AGENTS.md`。
 
 ## 隐私
 
@@ -148,6 +161,7 @@ Teams 会清理旧缓存，所以归档值得备份。每周的计划任务会�
 ## 致谢
 
 - [wechat-cli](https://github.com/huohuoer/wechat-cli)（Apache-2.0）负责读取微信数据库并获取密钥。本项目从一个固定版本的 fork 安装它，上游消失时安装依然可用。
+- [line-summary](https://github.com/yung13yubabie/line-summary)（通过打包 fork 固定于 `52bbec9`）负责从内存提取 LINE 数据库密钥并只读打开加密的 wxSQLite3 数据库。
 - CCL Forensics 的 [ccl_chrome_indexeddb](https://github.com/cclgroupltd/ccl_chrome_indexeddb) 和 [ccl_simplesnappy](https://github.com/cclgroupltd/ccl_simplesnappy)（MIT）负责读取 Teams 存放缓存的浏览器式数据库。
 - [uv](https://docs.astral.sh/uv/) 和 [MSAL for Python](https://github.com/AzureAD/microsoft-authentication-library-for-python) 负责环境管理和 Microsoft 登录。
 

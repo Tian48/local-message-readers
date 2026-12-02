@@ -31,6 +31,7 @@ _SCHEMA = {
     "commit_blocklist_public": list[str],
     "smoke": {
         "wechat": bool,
+        "line": bool,
         "teams_group_id": str,
         "teams_second_id": str,
         "teams_group_name": str,

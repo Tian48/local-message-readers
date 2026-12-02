@@ -1,15 +1,16 @@
 ---
 name: message-reader
-description: Query local WeChat or Teams chat history on this computer: list conversations, read one conversation, search by keyword, and fetch new messages since a given time.
+description: Query local WeChat, Microsoft Teams, or LINE chat history on this computer: list conversations, read one conversation, search by keyword, and fetch new messages since a given time.
 ---
 
-Read-only; there is no send function. Query the channel the user names; if none is named, query both and label the reply by channel. The two readers do not share one output schema; their differences are described in the channel sections below.
+Read-only; there is no send function. Query the channel the user names; if none is named, query all relevant channels and label the reply by channel. The readers do not share one output schema; their differences are described in the channel sections below.
 
 `<repo>` is the folder where the user cloned the local-message-readers repository. From any directory, call the readers by their installed names. The query subcommands are `conversations | messages | search | recent`; parameters are defined by `<subcommand> --help`:
 
 ```text
 wechat-reader <subcommand> ...
 teams-reader <subcommand> ...
+line-reader <subcommand> ...
 ```
 
 When the shell reports the name as not found, run `uv run --project <repo> <reader> <subcommand> ...` instead and tell the user the installed readers are missing (`<repo>/AGENTS.md > Readers`).
@@ -69,6 +70,18 @@ Date parameter format: `--start 2026-01-01`, `--since "2026-01-01 09:00:00"` (ma
 - Attachments: `files` holds only file names; `attachments` holds `name` and `url` (may be null). Download with `teams-reader download <message-id> --to <folder>`; add `--name <file name>` to filter. The first-sign-in instructions are shown on stderr. Check each attachment's status in the JSON; only when the download returns an error, open `attachments[].url` in the Chrome the user is signed in to. An image appears in `text` only as a short placeholder.
 
 **Coverage**: the Teams cache keeps only a recent window per conversation, and older messages enter the archive only after the reader has read them; messages purged during a long period when the reader did not run are missed, and the remedy is importing the official export (see the maintenance commands below). Only the personal account is read; messages of a company work account cannot be read.
+
+## LINE
+
+**How it works**: `line-reader` reads LINE Desktop's encrypted local `.edb` database (plus WAL/SHM) into the same cumulative `archive.db` (`channel="line"`, `source="local"`), and caches the database key encrypted with Windows DPAPI in `line-key-cache.bin` next to the archive. Once cached, LINE Desktop does not need to be running; if the key stops working, `line-reader` rescans LINE's running process memory once.
+
+**Freshness & refresh**: follows the same `refresh.status`, `refresh.reason`, `refresh.current_up_to`, `refresh_min_interval_seconds`, `--refresh`, and `--no-refresh` contract as Teams. For multi-step LINE investigations, refresh once with `--refresh` and pass `--no-refresh` for follow-up queries while citing `refresh.current_up_to`. For `recent`, pass `--refresh` so a throttle skip never leaves unmerged messages behind the watermark.
+
+**Conversations, threads & official accounts**:
+- 1:1 chats, groups, multi-person rooms, OpenChat rooms, and OpenChat sub-talks appear as conversations; OpenChat discussion threads do not appear in `conversations`, and their replies are attached to the parent OpenChat room with `thread_id` (present on thread replies, absent on main-timeline messages).
+- Official accounts are archived normally and excluded from `conversations`, `search`, and `recent` unless listed in `line_include_official_conversations` in `settings.toml`. You can still read an official account directly via `line-reader messages <name or id>` without adding it to the allow list.
+- `line_exclude_conversations` excludes noisy conversations from `recent` before `--limit` is applied (`excluded_messages` is always emitted).
+- Same-name 1:1 resolution (`alternatives`) and ambiguous group errors follow the same rules as Teams. Media/file `download` is not supported for LINE.
 
 ## Maintenance and upgrades
 

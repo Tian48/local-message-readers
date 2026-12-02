@@ -46,6 +46,7 @@ commit_blocklist_public = ["example-owner"]
 # Real-data smoke tests read your own conversations. Without this table they are skipped.
 [smoke]
 wechat = false
+line = false
 teams_group_id = "19:example-group@thread.v2"
 teams_second_id = "19:example-one-to-one@unq.gbl.spaces"
 teams_group_name = "Example Group"
