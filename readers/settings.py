@@ -25,6 +25,7 @@ _SCHEMA = {
     "refresh_min_interval_seconds": int,
     "wechat_exclude_conversations": list[str],
     "teams_exclude_conversations": list[str],
+    "line_include_official_conversations": list[str],
     "commit_blocklist": str,
     "commit_blocklist_public": list[str],
     "smoke": {

@@ -89,7 +89,7 @@ def test_second_query_within_interval_skips_without_opening_snapshot(
     assert out1["refresh"]["status"] == "ok"
     assert out1["refresh"]["current_up_to"] is not None
     assert "current_up_to_reason" not in out1["refresh"]
-    assert len(out1["conversations"]) == 6
+    assert len(out1["conversations"]) == 5
 
     with (
         patch("readers.line.sync.open_line_snapshot", side_effect=AssertionError("should not open LINE snapshot")),
@@ -101,7 +101,7 @@ def test_second_query_within_interval_skips_without_opening_snapshot(
     assert out2["refresh"]["status"] == "skipped"
     assert "within 120s interval" in out2["refresh"]["reason"]
     assert out2["refresh"]["current_up_to"] == out1["refresh"]["current_up_to"]
-    assert len(out2["conversations"]) == 6
+    assert len(out2["conversations"]) == 5
 
 
 def test_query_after_interval_refreshes(
@@ -116,7 +116,7 @@ def test_query_after_interval_refreshes(
 
     assert code == 0
     assert out["refresh"]["status"] == "ok"
-    assert len(out["conversations"]) == 6
+    assert len(out["conversations"]) == 5
 
 
 @pytest.mark.parametrize("flag_position", ["before", "after"])
@@ -136,7 +136,7 @@ def test_refresh_flag_forces_refresh_within_interval(
 
     assert code == 0
     assert out["refresh"]["status"] == "ok"
-    assert len(out["conversations"]) == 6
+    assert len(out["conversations"]) == 5
 
 
 def test_no_refresh_skips_and_reports_never_synced_reason(
@@ -250,7 +250,7 @@ def test_failed_refresh_outcome_clears_token_and_next_run_refreshes(
 
     assert code2 == 0
     assert out2["refresh"]["status"] == "ok"
-    assert len(out2["conversations"]) == 6
+    assert len(out2["conversations"]) == 5
 
 
 def test_failed_refresh_exception_clears_token_and_next_run_refreshes(
@@ -289,7 +289,7 @@ def test_failed_refresh_exception_clears_token_and_next_run_refreshes(
 
     assert code2 == 0
     assert out2["refresh"]["status"] == "ok"
-    assert len(out2["conversations"]) == 6
+    assert len(out2["conversations"]) == 5
 
 
 def test_failed_refresh_with_empty_archive_returns_error(

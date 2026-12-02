@@ -122,6 +122,23 @@ def _merge_sources(raw: str | None, source: str) -> str:
     return json.dumps(sources)
 
 
+def _official_filter_sql(
+    conv_alias: str,
+    conv_id_expr: str,
+    *,
+    exclude_official: bool,
+    include_official_ids: Collection[str] | None,
+) -> tuple[str, list[Any]]:
+    """Build SQL predicate and parameters to exclude official accounts unless allow-listed."""
+    if not exclude_official:
+        return "", []
+    included = sorted({cid for cid in (include_official_ids or ()) if cid})
+    if not included:
+        return f"COALESCE({conv_alias}.is_official, 0) = 0", []
+    placeholders = ", ".join("?" for _ in included)
+    return f"(COALESCE({conv_alias}.is_official, 0) = 0 OR {conv_id_expr} IN ({placeholders}))", included
+
+
 def get_default_data_dir() -> Path:
     """Get the reader's user data directory; unaffected by archive path overrides."""
     base = os.environ.get("LOCALAPPDATA") or os.path.expanduser("~")
@@ -681,13 +698,28 @@ class Archive:
         self,
         channel: str | None = None,
         limit: int | None = None,
+        *,
+        exclude_official: bool = False,
+        include_official_ids: Collection[str] | None = None,
     ) -> list[dict[str, Any]]:
         """List conversations ordered by last message time."""
         query = "SELECT id, name, is_group, unread, last_message_time, last_message_timestamp, last_seen_in_cache FROM conversations"
+        conditions: list[str] = []
         params: list[Any] = []
         if channel:
-            query += " WHERE channel = ?"
+            conditions.append("channel = ?")
             params.append(channel)
+        official_sql, official_params = _official_filter_sql(
+            "conversations",
+            "id",
+            exclude_official=exclude_official,
+            include_official_ids=include_official_ids,
+        )
+        if official_sql:
+            conditions.append(official_sql)
+            params.extend(official_params)
+        if conditions:
+            query += " WHERE " + " AND ".join(conditions)
 
         query += " ORDER BY last_message_timestamp DESC, id ASC"
         if limit is not None and limit > 0:
@@ -1432,6 +1464,9 @@ class Archive:
         limit: int | None = 20,
         start: str | float | None = None,
         end: str | float | None = None,
+        *,
+        exclude_official: bool = False,
+        include_official_ids: Collection[str] | None = None,
     ) -> tuple[list[dict[str, Any]], bool]:
         """Search messages by one or more keywords (OR semantics across readable text, link targets, attachment file names and quoted content).
 
@@ -1472,6 +1507,16 @@ class Archive:
         if conversation_id:
             query += " AND m.conversation_id = ?"
             params.append(conversation_id)
+
+        official_sql, official_params = _official_filter_sql(
+            "c",
+            "m.conversation_id",
+            exclude_official=exclude_official,
+            include_official_ids=include_official_ids,
+        )
+        if official_sql:
+            query += f" AND {official_sql}"
+            params.extend(official_params)
 
         start_ts = parse_time_bound(start, is_end=False)
         end_ts = parse_time_bound(end, is_end=True)
@@ -1540,6 +1585,9 @@ class Archive:
         since: str | float,
         limit: int = 100,
         exclude_conversations: Collection[str] | None = None,
+        *,
+        exclude_official: bool = False,
+        include_official_ids: Collection[str] | None = None,
     ) -> tuple[list[dict[str, Any]], bool, int]:
         """Query all messages (across all conversations) after a given time (boundary second included).
 
@@ -1554,31 +1602,45 @@ class Archive:
         # Fetch one extra row to determine truncation
         fetch_limit = limit + 1 if limit > 0 else 101
 
+        official_sql, official_params = _official_filter_sql(
+            "c",
+            "m.conversation_id",
+            exclude_official=exclude_official,
+            include_official_ids=include_official_ids,
+        )
+        official_join = (
+            " LEFT JOIN conversations c ON c.channel = m.channel AND c.id = m.conversation_id"
+            if official_sql
+            else ""
+        )
+        official_clause = f" AND {official_sql}" if official_sql else ""
+
         exclude_clause = ""
-        query_params: tuple[Any, ...] = (channel, since_ts)
+        query_params: list[Any] = [channel, since_ts]
         with closing(self._connect()) as conn:
             if excluded_ids:
                 placeholders = ", ".join("?" for _ in excluded_ids)
                 excluded_count = conn.execute(
                     f"""
                     SELECT COUNT(*)
-                    FROM messages
-                    WHERE channel = ? AND timestamp >= ? AND conversation_id IN ({placeholders})
+                    FROM messages m{official_join}
+                    WHERE m.channel = ? AND m.timestamp >= ? AND m.conversation_id IN ({placeholders}){official_clause}
                     """,
-                    (channel, since_ts, *excluded_ids),
+                    (channel, since_ts, *excluded_ids, *official_params),
                 ).fetchone()[0]
-                exclude_clause = f" AND conversation_id NOT IN ({placeholders})"
-                query_params = (channel, since_ts, *excluded_ids)
+                exclude_clause = f" AND m.conversation_id NOT IN ({placeholders})"
+                query_params.extend(excluded_ids)
             else:
                 excluded_count = 0
 
+            query_params.extend(official_params)
             rows = conn.execute(
                 f"""
-                SELECT id, conversation_id, time, timestamp, sender_id, sender,
-                       is_self, type, text, version, deleted, edited, files, attachments, quoted, thread_id, sources
-                FROM messages
-                WHERE channel = ? AND timestamp >= ?{exclude_clause}
-                ORDER BY timestamp DESC, id DESC
+                SELECT m.id, m.conversation_id, m.time, m.timestamp, m.sender_id, m.sender,
+                       m.is_self, m.type, m.text, m.version, m.deleted, m.edited, m.files, m.attachments, m.quoted, m.thread_id, m.sources
+                FROM messages m{official_join}
+                WHERE m.channel = ? AND m.timestamp >= ?{exclude_clause}{official_clause}
+                ORDER BY m.timestamp DESC, m.id DESC
                 LIMIT ?
                 """,
                 (*query_params, fetch_limit),

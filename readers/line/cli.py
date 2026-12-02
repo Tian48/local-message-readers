@@ -11,7 +11,7 @@ from typing import Any
 from readers.archive import Archive
 from readers.line.sync import refresh_line
 from readers.refresh import add_refresh_flags, validate_refresh_flags
-from readers.settings import SETTINGS_HELP
+from readers.settings import SETTINGS_HELP, get_setting
 from readers.settings import configure as configure_settings
 
 
@@ -135,7 +135,13 @@ def _run(args: argparse.Namespace) -> dict[str, Any]:
             raise RuntimeError(
                 f"LINE database source error: {refresh_outcome.get('error')} (no conversations in the archive)"
             )
-        convs = archive.query_conversations("line", limit=args.limit)
+        include_official = get_setting("line_include_official_conversations") or []
+        convs = archive.query_conversations(
+            "line",
+            limit=args.limit,
+            exclude_official=True,
+            include_official_ids=include_official,
+        )
         return {"conversations": convs, "refresh": refresh_outcome}
     if args.cmd == "messages":
         if args.limit <= 0:
