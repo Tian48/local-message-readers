@@ -92,15 +92,15 @@ def open_line_snapshot(db_path: Path) -> Iterator[Any]:
             )
 
 
-def _safe_rows(conn: Any, sql: str) -> list[dict[str, Any]]:
-    try:
-        return list(conn.execute(sql))
-    except Exception:  # noqa: BLE001
-        return []
+def _existing_tables(conn: Any) -> set[str]:
+    return {
+        r["name"]
+        for r in conn.execute("SELECT name FROM sqlite_master WHERE type = 'table'")
+    }
 
 
 def _table_columns(conn: Any, table: str) -> set[str]:
-    return {r["name"] for r in _safe_rows(conn, f"PRAGMA table_info({table})")}
+    return {r["name"] for r in conn.execute(f"PRAGMA table_info({table})")}
 
 
 def _ts_ms_to_iso_and_sec(ts_ms: int | float | None) -> tuple[str, float]:
@@ -113,27 +113,41 @@ def _ts_ms_to_iso_and_sec(ts_ms: int | float | None) -> tuple[str, float]:
 
 def read_conversations(conn: Any) -> list[dict[str, Any]]:
     """Read and classify LINE 26.6 conversations from an open decrypted connection."""
-    thread_ids = {r["_threadMid"] for r in _safe_rows(conn, "SELECT _threadMid FROM _squareThread")}
-    groups = {r["_chatMid"]: r["_chatName"] for r in _safe_rows(conn, "SELECT _chatMid, _chatName FROM _groupChat")}
-    squares = {
-        r["_squareChatMid"]: r["_name"]
-        for r in _safe_rows(conn, "SELECT _squareChatMid, _name FROM _squareChat")
-    }
-    rooms = {r["_mid"] for r in _safe_rows(conn, "SELECT _mid FROM _room")}
+    tables = _existing_tables(conn)
+    thread_ids = (
+        {r["_threadMid"] for r in conn.execute("SELECT _threadMid FROM _squareThread")}
+        if "_squareThread" in tables
+        else set()
+    )
+    groups = (
+        {r["_chatMid"]: r["_chatName"] for r in conn.execute("SELECT _chatMid, _chatName FROM _groupChat")}
+        if "_groupChat" in tables
+        else {}
+    )
+    squares = (
+        {r["_squareChatMid"]: r["_name"] for r in conn.execute("SELECT _squareChatMid, _name FROM _squareChat")}
+        if "_squareChat" in tables
+        else {}
+    )
+    rooms = (
+        {r["_mid"] for r in conn.execute("SELECT _mid FROM _room")}
+        if "_room" in tables
+        else set()
+    )
 
-    contact_cols = _table_columns(conn, "_contact")
-    user_type_expr = "_userType" if "_userType" in contact_cols else "0 AS _userType"
     contacts: dict[str, tuple[str | None, bool]] = {}
-    for r in _safe_rows(
-        conn,
-        f"SELECT _mid, _displayName, _displayNameOverridden, {user_type_expr} FROM _contact",
-    ):
-        display_name = r["_displayNameOverridden"] or r["_displayName"]
-        is_official = bool(r["_userType"])
-        contacts[r["_mid"]] = (display_name, is_official)
+    if "_contact" in tables:
+        contact_cols = _table_columns(conn, "_contact")
+        user_type_expr = "_userType" if "_userType" in contact_cols else "0 AS _userType"
+        for r in conn.execute(
+            f"SELECT _mid, _displayName, _displayNameOverridden, {user_type_expr} FROM _contact",
+        ):
+            display_name = r["_displayNameOverridden"] or r["_displayName"]
+            is_official = bool(r["_userType"])
+            contacts[r["_mid"]] = (display_name, is_official)
 
     conversations: list[dict[str, Any]] = []
-    for r in _safe_rows(conn, "SELECT _id, _lastUpdatedTime FROM _chat"):
+    for r in conn.execute("SELECT _id, _lastUpdatedTime FROM _chat"):
         cid = r["_id"]
         if not cid or cid in thread_ids:
             continue

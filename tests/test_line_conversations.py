@@ -303,3 +303,18 @@ def test_archive_migrates_existing_conversations_table_for_is_official(tmp_path)
     with closing(sqlite3.connect(archive_path)) as conn:
         cols = {r[1] for r in conn.execute("PRAGMA table_info(conversations)")}
     assert "is_official" in cols
+
+
+def test_wrong_passphrase_fails_closed_with_json_error(tmp_path, monkeypatch, capsys):
+    db_file = tmp_path / "line_fictional.edb"
+    _create_encrypted_line_db(db_file)
+    settings_file = write_settings(tmp_path, line_db_path=db_file)
+
+    wrong_passphrase = "f" * 32
+    monkeypatch.setattr(key_extractor, "extract_key", lambda *_args, **_kwargs: wrong_passphrase)
+
+    code = line_main(["--settings", str(settings_file), "conversations"])
+    assert code == 1
+    payload = json.loads(capsys.readouterr().out)
+    assert "error" in payload
+    assert "conversations" not in payload
