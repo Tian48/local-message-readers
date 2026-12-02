@@ -32,6 +32,9 @@ teams_exclude_conversations = ["19:example@thread.v2"]
 # Conversation IDs to exclude from `line-reader recent` (exact IDs as `conversations` prints them). Optional.
 line_exclude_conversations = ["c_example_group"]
 
+# Official account conversation IDs to include in `line-reader conversations`, `search`, and `recent`. Optional.
+line_include_official_conversations = ["u_official_example"]
+
 # Private commit blocklist (UTF-8, one literal per line). The pre-commit check fails closed without it.
 commit_blocklist = "D:/example/private/commit-blocklist.txt"
 

@@ -55,7 +55,7 @@ def test_first_run_scans_and_caches_second_run_skips_scan(tmp_path, monkeypatch,
     assert scan_calls == 1
     assert cache_path.is_file()
     payload1 = json.loads(out1.out)
-    assert len(payload1["conversations"]) == 6
+    assert len(payload1["conversations"]) == 5
     assert TEST_PASSPHRASE not in out1.out
     assert TEST_PASSPHRASE not in out1.err
 
@@ -65,7 +65,7 @@ def test_first_run_scans_and_caches_second_run_skips_scan(tmp_path, monkeypatch,
     assert code2 == 0
     assert scan_calls == 1
     payload2 = json.loads(out2.out)
-    assert len(payload2["conversations"]) == 6
+    assert len(payload2["conversations"]) == 5
     assert TEST_PASSPHRASE not in out2.out
     assert TEST_PASSPHRASE not in out2.err
 
@@ -95,7 +95,7 @@ def test_stale_cached_key_rescans_once_and_replaces_cache(tmp_path, monkeypatch,
     assert code == 0
     assert scan_calls == 1
     assert load_cached_key(cache_path) == TEST_PASSPHRASE
-    assert len(json.loads(out.out)["conversations"]) == 6
+    assert len(json.loads(out.out)["conversations"]) == 5
     assert TEST_PASSPHRASE not in out.out
     assert stale_key not in out.out
     assert TEST_PASSPHRASE not in out.err

@@ -37,6 +37,7 @@ def test_reads_values_from_explicit_file(tmp_path):
         'wechat_exclude_conversations = ["12345678@chatroom"]\n'
         'teams_exclude_conversations = ["19:example@thread.v2"]\n'
         'line_exclude_conversations = ["c_example_group"]\n'
+        'line_include_official_conversations = ["u_official_example"]\n'
         '[smoke]\nwechat = true\n',
     )
     configure(path)
@@ -45,6 +46,7 @@ def test_reads_values_from_explicit_file(tmp_path):
     assert get_setting("wechat_exclude_conversations") == ["12345678@chatroom"]
     assert get_setting("teams_exclude_conversations") == ["19:example@thread.v2"]
     assert get_setting("line_exclude_conversations") == ["c_example_group"]
+    assert get_setting("line_include_official_conversations") == ["u_official_example"]
     assert get_setting("wechat", section="smoke") is True
     assert get_setting("archive_path") is None
 
@@ -84,6 +86,10 @@ def test_missing_explicit_file_names_the_file(tmp_path):
         ('line_exclude_conversations = [123]\n', "line_exclude_conversations"),
         ('line_exclude_conversations = [""]\n', "line_exclude_conversations"),
         ('line_exclude_conversations = [" c_example_group "]\n', "line_exclude_conversations"),
+        ('line_include_official_conversations = "u_official"\n', "line_include_official_conversations"),
+        ('line_include_official_conversations = [123]\n', "line_include_official_conversations"),
+        ('line_include_official_conversations = [""]\n', "line_include_official_conversations"),
+        ('line_include_official_conversations = [" u_official "]\n', "line_include_official_conversations"),
     ],
 )
 def test_invalid_content_names_file_and_key(tmp_path, text, key):

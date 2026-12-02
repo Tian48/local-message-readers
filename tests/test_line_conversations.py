@@ -126,13 +126,13 @@ def test_conversations_classifies_26_6_schema_and_archives(tmp_path, monkeypatch
     payload = json.loads(capsys.readouterr().out)
     convs = {c["id"]: c for c in payload["conversations"]}
 
-    # OpenChat thread must not appear as a conversation
+    # OpenChat thread and official account must not appear in default conversations output
     assert "t_thread_fictional" not in convs
+    assert "u_official_fictional" not in convs
 
-    # All 6 real conversation kinds appear: 1:1, official 1:1, group, room, OpenChat main, OpenChat sub-talk
+    # All 5 non-official conversation kinds appear: 1:1, group, room, OpenChat main, OpenChat sub-talk
     assert set(convs) == {
         "u_alice_fictional",
-        "u_official_fictional",
         "c_group_fictional",
         "r_room_fictional",
         "s_open_main",
@@ -141,8 +141,6 @@ def test_conversations_classifies_26_6_schema_and_archives(tmp_path, monkeypatch
 
     assert convs["u_alice_fictional"]["is_group"] is False
     assert convs["u_alice_fictional"]["name"] == "Alice Fictional"
-    assert convs["u_official_fictional"]["is_group"] is False
-    assert convs["u_official_fictional"]["name"] == "Fictional Bank Bot"
     assert convs["c_group_fictional"]["is_group"] is True
     assert convs["r_room_fictional"]["is_group"] is True
     assert convs["s_open_main"]["is_group"] is True
@@ -186,7 +184,7 @@ def test_auto_detect_db_ignores_non_main_prefixes_and_autosuggest(tmp_path, monk
     code = line_main([*settings_args(tmp_path), "conversations"])
     assert code == 0
     payload = json.loads(capsys.readouterr().out)
-    assert len(payload["conversations"]) == 6
+    assert len(payload["conversations"]) == 5
 
 
 def test_auto_detect_zero_or_multiple_candidates_returns_json_error(tmp_path, monkeypatch, capsys):
@@ -222,7 +220,7 @@ def test_db_path_flag_wins_over_line_db_path_setting(tmp_path, monkeypatch, caps
     code = line_main(["--settings", str(settings_file), "--db-path", str(flag_db), "conversations"])
     assert code == 0
     payload = json.loads(capsys.readouterr().out)
-    assert len(payload["conversations"]) == 6
+    assert len(payload["conversations"]) == 5
 
 
 @pytest.mark.parametrize(

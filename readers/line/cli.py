@@ -172,7 +172,13 @@ def _run(args: argparse.Namespace) -> dict[str, Any]:
         if args.limit <= 0:
             raise ValueError("--limit must be positive")
         archive, refresh_outcome = _open_and_refresh(args)
-        convs = archive.query_conversations("line", limit=args.limit)
+        include_official = get_setting("line_include_official_conversations") or []
+        convs = archive.query_conversations(
+            "line",
+            limit=args.limit,
+            exclude_official=True,
+            include_official_ids=include_official,
+        )
         return {"conversations": convs, "refresh": refresh_outcome}
     if args.cmd == "messages":
         if args.limit <= 0:
@@ -216,6 +222,7 @@ def _run(args: argparse.Namespace) -> dict[str, Any]:
             conv, alternatives = resolve_conversation_with_alternatives(archive, args.conversation)
             conv_id = conv["id"]
 
+        include_official = get_setting("line_include_official_conversations") or []
         msgs, truncated = archive.search_messages(
             channel="line",
             keyword=keywords,
@@ -223,6 +230,8 @@ def _run(args: argparse.Namespace) -> dict[str, Any]:
             limit=args.limit,
             start=args.start,
             end=args.end,
+            exclude_official=True,
+            include_official_ids=include_official,
         )
         out_messages = []
         for m in msgs:
@@ -248,11 +257,14 @@ def _run(args: argparse.Namespace) -> dict[str, Any]:
             raise ValueError("--limit must be positive")
         archive, refresh_outcome = _open_and_refresh(args)
         excluded = get_setting("line_exclude_conversations") or []
+        include_official = get_setting("line_include_official_conversations") or []
         msgs, truncated, excluded_messages = archive.query_recent_messages(
             channel="line",
             since=args.since,
             limit=args.limit,
             exclude_conversations=excluded,
+            exclude_official=True,
+            include_official_ids=include_official,
         )
         return {
             "since": args.since,
