@@ -13,18 +13,9 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-import ijson
-
 from readers.archive import Archive
-from readers.teams.export import (
-    LEGACY_ONE_TO_ONE_PREFIX,
-    build_one_to_one_candidates,
-    open_export_stream,
-    prepare_stream,
-    resolve_one_to_one,
-)
-from readers.teams.identity import resolve_self_id
-from readers.teams.normalizer import _iso_from_ms, normalize_teams_export_message
+from readers.teams.export_stream import open_export_session
+from readers.teams.normalizer import _iso_from_ms
 
 CHANNEL = "teams"
 TIME_TOLERANCE_SECONDS = 0.0005
@@ -70,29 +61,6 @@ class _CacheOverlapIndex:
             if cid is not None and cid != export_id:
                 counts[cid] = counts.get(cid, 0) + 1
         return counts
-
-
-def _resolve_target(
-    archive: Archive,
-    export_id: str,
-    raw_msgs: list[Any],
-    candidates_by_member: dict[str, list[str]],
-    overlap_index: _CacheOverlapIndex,
-    failures: list[str],
-) -> tuple[str, bool]:
-    """Return (the conversation id to compare against the cache, whether it is a `8:` 1:1 that was mapped successfully).
-
-    Same rules as import-export: registered aliases first, then member matching (several candidates are decided by shared message ids),
-    and shared message ids only as the last fallback; shared message ids look at the cache (cache_messages) only.
-    """
-    if not export_id.startswith(LEGACY_ONE_TO_ONE_PREFIX):
-        return export_id, False
-    alias_target = archive.get_alias_target(CHANNEL, export_id)
-    if alias_target:
-        return alias_target, True
-    candidates = candidates_by_member.get(export_id.lower(), [])
-    merged = resolve_one_to_one(archive, export_id, candidates, raw_msgs, failures, overlap_index.count)
-    return (merged, True) if merged else (export_id, False)
 
 
 def _locator(conversation_id: str, mid: str, time: str, export_conversation_id: str | None = None) -> dict[str, Any]:
@@ -274,31 +242,21 @@ def reconcile_export(
     targets: dict[str, _Target] = {}
     overlap_index = _CacheOverlapIndex(archive)
 
-    with open_export_stream(path) as raw_stream:
-        user_id, stream = prepare_stream(raw_stream)
-        user_id = resolve_self_id(user_id)
-        if not user_id:
-            failures.append("Export is missing userId: cannot determine is_self; 1:1 conversations can only be mapped by shared message id")
-        candidates_by_member = build_one_to_one_candidates(archive, user_id)
-
-        for conv_dict in ijson.items(stream, "conversations.item"):
+    with open_export_session(path, archive, failures, overlap_counter=overlap_index.count) as session:
+        for conv in session.conversations():
             rep.counts["conversations_in_export"] += 1
-            export_id = "unknown"
+            export_id = conv.export_id or "unknown"
             try:
-                export_id = str(conv_dict.get("id") or "")
-                raw_msgs = conv_dict.pop("MessageList", None) or []
-                if not export_id:
+                if not conv.export_id:
                     failures.append(
-                        f"Could not compare export conversation: id=<missing>, position={rep.counts['conversations_in_export'] - 1}, "
-                        f"skipped {len(raw_msgs)} messages"
+                        f"Could not compare export conversation: id=<missing>, position={conv.position}, "
+                        f"skipped {conv.raw_message_count} messages"
                     )
                     continue
-                target_id, mapped = _resolve_target(
-                    archive, export_id, raw_msgs, candidates_by_member, overlap_index, failures
-                )
+                target_id, mapped = conv.resolve_target()
                 if mapped:
                     rep.counts["one_to_one_mapped"] += 1
-                elif export_id.startswith(LEGACY_ONE_TO_ONE_PREFIX):
+                elif conv.is_legacy_one_to_one:
                     rep.counts["one_to_one_unmapped"] += 1
 
                 state = targets.get(target_id)
@@ -306,7 +264,7 @@ def reconcile_export(
                     cache_rows = archive.get_cache_messages_for_reconcile(CHANNEL, target_id)
                     if not cache_rows:
                         rep.counts["conversations_export_only"] += 1
-                        rep.counts["export_messages_in_conversations_without_cache"] += len(raw_msgs)
+                        rep.counts["export_messages_in_conversations_without_cache"] += conv.raw_message_count
                         continue
                     cache_times = [r["timestamp"] for r in cache_rows.values() if r["timestamp"] > 0]
                     rep.counts["messages_without_time"] += len(cache_rows) - len(cache_times)
@@ -317,20 +275,8 @@ def reconcile_export(
                     )
                     targets[target_id] = state
 
-                for m in raw_msgs:
-                    try:
-                        msg_degraded: list[str] = []
-                        e = normalize_teams_export_message(m, target_id, user_id=user_id, degraded=msg_degraded)
-                        for fld in msg_degraded:
-                            failures.append(
-                                f"Export message field could not be parsed (rest of the content kept): conv='{target_id}', "
-                                f"id='{m.get('id', 'unknown')}': field {fld}"
-                            )
-                    except Exception as ex:  # noqa: BLE001
-                        mid = m.get("id", "unknown") if isinstance(m, dict) else "unknown"
-                        failures.append(f"Could not parse export message: conv='{target_id}', id='{mid}': {type(ex).__name__}")
-                        continue
-                    _ingest_export_message(e, export_id, state, rep)
+                for e in conv.iter_messages(target_id):
+                    _ingest_export_message(e, conv.export_id, state, rep)
             except Exception as e:  # noqa: BLE001
                 failures.append(f"Could not compare export conversation: id='{export_id}': {type(e).__name__}")
 
