@@ -9,9 +9,8 @@ from datetime import datetime
 from typing import Any
 
 from readers.archive import Archive
-from readers.line.db import open_line_snapshot, read_conversations, resolve_line_db_path
-from readers.line.keycache import get_line_key_cache_path
-from readers.line.messages import read_messages
+from readers.line.sync import refresh_line
+from readers.refresh import add_refresh_flags, validate_refresh_flags
 from readers.settings import SETTINGS_HELP
 from readers.settings import configure as configure_settings
 
@@ -87,6 +86,7 @@ def _format_message(m: dict[str, Any]) -> dict[str, Any]:
 def _parser() -> argparse.ArgumentParser:
     sub_common = argparse.ArgumentParser(add_help=False)
     sub_common.add_argument("--archive-path", default=argparse.SUPPRESS, help="Path of the archive SQLite file")
+    add_refresh_flags(sub_common, suppress_defaults=True)
     sub_common.add_argument("--db-path", default=argparse.SUPPRESS, help="LINE .edb database path (takes precedence over settings)")
     sub_common.add_argument("--settings", default=argparse.SUPPRESS, help=SETTINGS_HELP)
 
@@ -95,6 +95,7 @@ def _parser() -> argparse.ArgumentParser:
         description="Read the local LINE Desktop database read-only; JSON output goes to stdout",
     )
     p.add_argument("--archive-path", default=None, help="Path of the archive SQLite file")
+    add_refresh_flags(p, suppress_defaults=False)
     p.add_argument("--db-path", default=None, help="LINE .edb database path (takes precedence over settings)")
     p.add_argument("--settings", default=None, help=SETTINGS_HELP)
 
@@ -123,27 +124,35 @@ def _run(args: argparse.Namespace) -> dict[str, Any]:
     if args.cmd == "conversations":
         if args.limit <= 0:
             raise ValueError("--limit must be positive")
-        db_path = resolve_line_db_path(args.db_path)
         archive = Archive(args.archive_path)
-        cache_path = get_line_key_cache_path(archive.db_path)
-        with open_line_snapshot(db_path, cache_path=cache_path) as conn:
-            conversations = read_conversations(conn)
-        archive.ingest_conversations("line", conversations, source="local")
+        refresh_outcome, _refresh_failures = refresh_line(
+            archive,
+            db_path=args.db_path,
+            force_refresh=getattr(args, "refresh", False),
+            no_refresh=getattr(args, "no_refresh", False),
+        )
+        if refresh_outcome["status"] == "failed" and not archive.query_conversations("line"):
+            raise RuntimeError(
+                f"LINE database source error: {refresh_outcome.get('error')} (no conversations in the archive)"
+            )
         convs = archive.query_conversations("line", limit=args.limit)
-        return {"conversations": convs}
+        return {"conversations": convs, "refresh": refresh_outcome}
     if args.cmd == "messages":
         if args.limit <= 0:
             raise ValueError("--limit must be positive")
         if args.offset < 0:
             raise ValueError("--offset must not be negative")
-        db_path = resolve_line_db_path(args.db_path)
         archive = Archive(args.archive_path)
-        cache_path = get_line_key_cache_path(archive.db_path)
-        with open_line_snapshot(db_path, cache_path=cache_path) as conn:
-            conversations = read_conversations(conn)
-            messages = read_messages(conn)
-        archive.ingest_conversations("line", conversations, source="local")
-        archive.ingest_messages("line", messages, source="local")
+        refresh_outcome, _refresh_failures = refresh_line(
+            archive,
+            db_path=args.db_path,
+            force_refresh=getattr(args, "refresh", False),
+            no_refresh=getattr(args, "no_refresh", False),
+        )
+        if refresh_outcome["status"] == "failed" and not archive.query_conversations("line"):
+            raise RuntimeError(
+                f"LINE database source error: {refresh_outcome.get('error')} (no conversations in the archive)"
+            )
         conv, alternatives = resolve_conversation_with_alternatives(archive, args.conversation)
         msgs, truncated = archive.query_messages(
             channel="line",
@@ -161,6 +170,7 @@ def _run(args: argparse.Namespace) -> dict[str, Any]:
             },
             "truncated": truncated,
             "messages": [_format_message(m) for m in msgs],
+            "refresh": refresh_outcome,
         }
         if alternatives:
             out["alternatives"] = alternatives
@@ -172,6 +182,7 @@ def main(argv: list[str] | None = None) -> int:
     sys.stdout.reconfigure(encoding="utf-8")
     parser = _parser()
     args = parser.parse_args(argv)
+    validate_refresh_flags(parser, args)
     try:
         configure_settings(args.settings)
         result = _run(args)

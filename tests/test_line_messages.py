@@ -234,7 +234,7 @@ def test_removed_message_stays_in_archive_and_reread_does_not_duplicate(tmp_path
     assert len(first_msgs) == 6
 
     # Re-read without changes: no duplicates, no errors
-    assert line_main(["--settings", str(settings_file), "messages", "u_bob_fictional"]) == 0
+    assert line_main(["--settings", str(settings_file), "--refresh", "messages", "u_bob_fictional"]) == 0
     second_msgs = json.loads(capsys.readouterr().out)["messages"]
     assert len(second_msgs) == 6
     assert [m["id"] for m in second_msgs] == [m["id"] for m in first_msgs]
@@ -247,7 +247,7 @@ def test_removed_message_stays_in_archive_and_reread_does_not_duplicate(tmp_path
         conn.close()
 
     # Running again keeps the removed message in the archive output
-    assert line_main(["--settings", str(settings_file), "messages", "u_bob_fictional"]) == 0
+    assert line_main(["--settings", str(settings_file), "--refresh", "messages", "u_bob_fictional"]) == 0
     third_msgs = json.loads(capsys.readouterr().out)["messages"]
     assert len(third_msgs) == 6
     assert any(m["id"] == "msg_bob_2" and m["text"] == "[sticker]" for m in third_msgs)
