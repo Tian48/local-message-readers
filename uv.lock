@@ -1,5 +1,5 @@
 version = 1
-revision = 2
+revision = 5
 requires-python = ">=3.13"
 
 [[package]]
@@ -485,7 +485,7 @@ dependencies = [
 
 [[package]]
 name = "local-message-readers"
-version = "0.3.0"
+version = "0.4.0"
 source = { editable = "." }
 dependencies = [
     { name = "ccl-chromium-reader" },
