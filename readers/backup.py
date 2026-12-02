@@ -18,29 +18,36 @@ import sqlite3
 import subprocess
 import sys
 import tempfile
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from ctypes import wintypes
-from datetime import datetime
+from dataclasses import dataclass
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
 from readers.archive import get_default_archive_path
-from readers.settings import REPO_SETTINGS_WARNING_PREFIX, SETTINGS_HELP, active_settings_path, get_path_setting, load_settings
+from readers.settings import REPO_SETTINGS_WARNING_PREFIX, SETTINGS_HELP, active_settings_path, get_path_setting
 from readers.settings import configure as configure_settings
 from readers.wechat_wal import read_snapshot
 
 __all__ = [
+    "BACKUP_STALE_AFTER",
+    "BackupAdapters",
+    "BackupConfig",
     "CREDENTIAL_TARGET",
     "DEFAULT_KEEP_COUNT",
     "CredentialNotFoundError",
+    "append_backup_log",
     "collect_wechat",
     "encrypt_and_verify",
+    "execute_backup",
     "find_7z_binary",
     "get_default_log_path",
     "lookup_windows_credential",
     "main",
     "make_consistent_copy",
     "prune_old_backups",
+    "read_backup_status",
     "read_windows_credential",
     "run_backup",
     "run_refresh",
@@ -49,6 +56,8 @@ __all__ = [
 CREDENTIAL_TARGET = "local-message-readers/archive-backup"
 DEFAULT_KEEP_COUNT = 8
 REFRESH_TIMEOUT_SECONDS = 15 * 60
+# Backups run weekly plus one day of grace; beyond that they count as stale (#21)
+BACKUP_STALE_AFTER = timedelta(days=8)
 
 CRED_TYPE_GENERIC = 1
 
@@ -84,6 +93,61 @@ class CredentialNotFoundError(RuntimeError):
 def get_default_log_path() -> Path:
     """Get the default path of the backup-log.jsonl file."""
     return get_default_archive_path().parent / "backup-log.jsonl"
+
+
+def read_backup_status(
+    log_path: Path | None = None,
+    *,
+    now: Callable[[], datetime] | None = None,
+    stale_after: timedelta = BACKUP_STALE_AFTER,
+) -> tuple[dict[str, Any], list[str]]:
+    """Read backup-log.jsonl and return (status_dict, failures).
+
+    Bad lines (including undecodable bytes) are skipped one by one; if the whole file cannot be
+    read it counts as never succeeded and records a failure.
+    """
+    path = log_path or get_default_log_path()
+    clock = now or (lambda: datetime.now(UTC))
+    last_success: str | None = None
+    finished_at: datetime | None = None
+    failures: list[str] = []
+    try:
+        with path.open("rb") as log:
+            for raw in log:
+                try:
+                    # Strict per-line decoding: a line with undecodable bytes is skipped entirely (UnicodeDecodeError is a ValueError)
+                    entry = json.loads(raw.decode("utf-8"))
+                    if not isinstance(entry, dict) or not isinstance(entry.get("backup"), dict):
+                        continue
+                    if entry["backup"].get("ok") is not True or not isinstance(entry.get("finished"), str):
+                        continue
+                    parsed = datetime.fromisoformat(entry["finished"])
+                    if parsed.tzinfo is None:
+                        continue
+                    last_success, finished_at = entry["finished"], parsed
+                except (ValueError, TypeError):
+                    continue
+    except FileNotFoundError:
+        pass
+    except OSError:
+        failures.append("Cannot read the backup log")
+        last_success, finished_at = None, None
+    return {
+        "last_success": last_success,
+        "stale": finished_at is None or clock() - finished_at > stale_after,
+    }, failures
+
+
+def append_backup_log(log_path: Path, report: dict[str, Any]) -> str | None:
+    """Append one backup report JSON line to log_path, returning an error message on failure."""
+    json_line = json.dumps(report, ensure_ascii=False)
+    try:
+        log_path.parent.mkdir(parents=True, exist_ok=True)
+        with open(log_path, "a", encoding="utf-8") as f:
+            f.write(json_line + "\n")
+    except OSError as exc:
+        return f"Warning: Failed to write to backup log: {exc}"
+    return None
 
 
 def lookup_windows_credential(target_name: str = CREDENTIAL_TARGET) -> str | None:
@@ -293,36 +357,30 @@ def _run_7z_step(
         raise RuntimeError(f"7-Zip {step_name} failed: {err_msg}")
 
 
-def encrypt_and_verify(
+def _encrypt_sources(
     seven_zip: Path,
-    source_file: Path,
+    sources: Sequence[Path],
     dest_dir: Path,
     password: str,
+    *,
+    cwd: Path | None = None,
     _before_verify_hook: Callable[[Path], None] | None = None,
-    extra_source: Path | None = None,
 ) -> Path:
-    """Encrypt into a uniquely named .partial in dest, verify it with 7-Zip, then rename to the final name.
-
-    Verification happens before the rename, so the failure path only ever deletes the .partial this
-    run created (its name is unique per run) and never a file carrying a final backup name. On
-    Windows the rename refuses to replace an existing file, so a same-second rerun cannot overwrite
-    a backup either.
-    """
     if not dest_dir.is_dir():
         raise FileNotFoundError(f"Backup destination directory does not exist: {dest_dir}")
 
     timestamp_str = datetime.now().astimezone().strftime("%Y%m%d-%H%M%S")
     final_path = dest_dir / f"teams-archive-{timestamp_str}.7z"
     partial_path = dest_dir / f"teams-archive-{timestamp_str}.{secrets.token_hex(4)}.partial"
+    source_args = [s.name if cwd is not None else str(s) for s in sources]
 
     try:
         _run_7z_step(
             seven_zip=seven_zip,
-            args=["a", "-t7z", "-mhe=on", f"-p{password}", "-y", str(partial_path.resolve()),
-                  *([source_file.name, extra_source.name] if extra_source else [str(source_file)])],
+            args=["a", "-t7z", "-mhe=on", f"-p{password}", "-y", str(partial_path.resolve()), *source_args],
             password=password,
             step_name="encryption",
-            cwd=source_file.parent if extra_source else None,
+            cwd=cwd,
         )
         if not partial_path.is_file():
             raise RuntimeError("7-Zip encryption failed: partial archive was not created")
@@ -353,6 +411,33 @@ def encrypt_and_verify(
     if not final_path.is_file():
         raise RuntimeError(f"Verified backup is missing after rename: {final_path}")
     return final_path
+
+
+def encrypt_and_verify(
+    seven_zip: Path,
+    source_file: Path,
+    dest_dir: Path,
+    password: str,
+    _before_verify_hook: Callable[[Path], None] | None = None,
+    extra_source: Path | None = None,
+) -> Path:
+    """Encrypt into a uniquely named .partial in dest, verify it with 7-Zip, then rename to the final name.
+
+    Verification happens before the rename, so the failure path only ever deletes the .partial this
+    run created (its name is unique per run) and never a file carrying a final backup name. On
+    Windows the rename refuses to replace an existing file, so a same-second rerun cannot overwrite
+    a backup either.
+    """
+    sources = [source_file, extra_source] if extra_source else [source_file]
+    cwd = source_file.parent if extra_source else None
+    return _encrypt_sources(
+        seven_zip,
+        sources,
+        dest_dir,
+        password,
+        cwd=cwd,
+        _before_verify_hook=_before_verify_hook,
+    )
 
 
 def validate_password(password: str) -> None:
@@ -481,19 +566,56 @@ def prune_old_backups(
     return pruned, errors
 
 
-def run_backup(
-    archive_path: Path | None = None,
-    dest: Path | None = None,
-    keep: int = DEFAULT_KEEP_COUNT,
-    log_path: Path | None = None,
-    password_provider: Callable[[], str] | None = None,
-    refresh_command: list[str] | None = None,
-    find_7z: Callable[[], Path] | None = None,
-    _before_verify_hook: Callable[[Path], None] | None = None,
-    wechat_root: Path | None = None,
-    wechat_key: Path | None = None,
-) -> tuple[dict[str, Any], int]:
-    """Execute weekly refresh and encrypted 7z backup."""
+@dataclass(frozen=True)
+class BackupConfig:
+    """Configuration for one backup execution."""
+
+    archive_path: Path
+    dest_dir: Path | None
+    keep: int = DEFAULT_KEEP_COUNT
+    wechat_root: Path | None = None
+    wechat_key: Path | None = None
+
+
+@dataclass(frozen=True)
+class BackupAdapters:
+    """External adapters injected into execute_backup for clean in-process testing."""
+
+    refresh: Callable[[Path], tuple[bool, str]]
+    read_password: Callable[[], str]
+    find_7z: Callable[[], Path]
+    collect_wechat: Callable[[Path, Path, Path], tuple[int, list[str]]] = collect_wechat
+    before_verify_hook: Callable[[Path], None] | None = None
+
+
+def _stage_backup_sources(
+    temp_dir: Path,
+    archive_path: Path,
+    wechat_root: Path,
+    wechat_key: Path,
+    *,
+    collect_wechat_fn: Callable[[Path, Path, Path], tuple[int, list[str]]] = collect_wechat,
+) -> tuple[list[Path], dict[str, Any]]:
+    temp_copy = temp_dir / "archive.db"
+    make_consistent_copy(archive_path, temp_copy)
+
+    wechat_copy = temp_dir / "wechat"
+    try:
+        count, folders = collect_wechat_fn(wechat_root, wechat_key, wechat_copy)
+        wechat: dict[str, Any] = {"ok": True, "error": None, "file_count": count, "folders": folders}
+    except Exception as exc:  # noqa: BLE001 — Teams backup must continue
+        wechat = {"ok": False, "error": str(exc), "file_count": 0, "folders": []}
+
+    if wechat["ok"]:
+        teams_dir = temp_dir / "teams"
+        teams_dir.mkdir()
+        temp_copy.rename(teams_dir / "archive.db")
+        return [teams_dir, wechat_copy], wechat
+    return [temp_copy], wechat
+
+
+def execute_backup(config: BackupConfig, adapters: BackupAdapters) -> tuple[dict[str, Any], int]:
+    """Run refresh, stage sources, encrypt, verify, and prune without CLI stdout/stderr side effects."""
     started_iso = datetime.now().astimezone().isoformat(timespec="seconds")
     refresh_ok = False
     refresh_detail = ""
@@ -504,82 +626,53 @@ def run_backup(
     backup_error: str | None = None
     wechat: dict[str, Any] = {"ok": False, "error": "WeChat collection not attempted", "file_count": 0, "folders": []}
 
-    resolved_archive_path = archive_path or get_default_archive_path()
-    resolved_dest_dir = dest if dest is not None else get_path_setting("backup_dest")
-    resolved_log_path = log_path or get_default_log_path()
-
     # Step 1: Refresh (errors recorded and continue to backup)
-    if resolved_dest_dir is not None:
-        refresh_ok, refresh_detail = run_refresh(
-            resolved_archive_path,
-            refresh_command=refresh_command,
-        )
+    if config.dest_dir is not None:
+        refresh_ok, refresh_detail = adapters.refresh(config.archive_path)
     else:
         refresh_detail = "Backup destination is required: specify --dest or set backup_dest in the settings file (%LOCALAPPDATA%\\local-message-readers\\settings.toml)"
-        sys.stderr.write(refresh_detail + "\n")
 
     # Step 2: Backup
     password_val: str | None = None
     try:
-        if resolved_dest_dir is None:
+        if config.dest_dir is None:
             raise ValueError(refresh_detail)
-        _validate_keep(keep)
+        _validate_keep(config.keep)
 
-        # Check archive exists before anything else
-        if not resolved_archive_path.is_file():
-            raise FileNotFoundError(f"Archive file not found: {resolved_archive_path}")
+        if not config.archive_path.is_file():
+            raise FileNotFoundError(f"Archive file not found: {config.archive_path}")
+        if not config.dest_dir.is_dir():
+            raise FileNotFoundError(f"Destination folder does not exist: {config.dest_dir}")
 
-        # Check dest folder exists (must already exist, do not create)
-        if not resolved_dest_dir.is_dir():
-            raise FileNotFoundError(f"Destination folder does not exist: {resolved_dest_dir}")
-
-        # Get password
-        if password_provider is not None:
-            password_val = password_provider()
-        else:
-            password_val = read_windows_credential(CREDENTIAL_TARGET)
-
+        password_val = adapters.read_password()
         validate_password(password_val)
+        seven_zip_path = adapters.find_7z()
 
-        # Find 7z
-        seven_zip_path = find_7z() if find_7z else find_7z_binary()
+        profile = Path(os.environ.get("USERPROFILE") or os.path.expanduser("~"))
+        wechat_root = config.wechat_root if config.wechat_root is not None else profile / "Documents" / "xwechat_files"
+        wechat_key = config.wechat_key if config.wechat_key is not None else profile / ".wechat-cli" / "all_keys.json"
 
         # Step 3: Consistent copy into fresh temp dir
         # A temp folder that cannot be cleaned up (antivirus or index lock) must not invalidate a verified backup
-        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as temp_dir:
-            temp_copy = Path(temp_dir) / "archive.db"
-            make_consistent_copy(resolved_archive_path, temp_copy)
-
-            profile = Path(os.environ.get("USERPROFILE") or os.path.expanduser("~"))
-            wechat_copy = Path(temp_dir) / "wechat"
-            try:
-                count, folders = collect_wechat(
-                    wechat_root if wechat_root is not None else profile / "Documents" / "xwechat_files",
-                    wechat_key if wechat_key is not None else profile / ".wechat-cli" / "all_keys.json",
-                    wechat_copy,
-                )
-                wechat = {"ok": True, "error": None, "file_count": count, "folders": folders}
-            except Exception as exc:  # noqa: BLE001 — Teams backup must continue
-                wechat = {"ok": False, "error": str(exc), "file_count": 0, "folders": []}
-
-            source = temp_copy
-            if wechat["ok"]:
-                teams_dir = Path(temp_dir) / "teams"
-                teams_dir.mkdir()
-                temp_copy.rename(teams_dir / "archive.db")
-                source = teams_dir
-
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as temp_dir_str:
+            temp_dir = Path(temp_dir_str)
+            sources, wechat = _stage_backup_sources(
+                temp_dir,
+                config.archive_path,
+                wechat_root,
+                wechat_key,
+                collect_wechat_fn=adapters.collect_wechat,
+            )
             # Step 4: Encrypt and verify
-            final_archive = encrypt_and_verify(
+            final_archive = _encrypt_sources(
                 seven_zip=seven_zip_path,
-                source_file=source,
-                dest_dir=resolved_dest_dir,
+                sources=sources,
+                dest_dir=config.dest_dir,
                 password=password_val,
-                _before_verify_hook=_before_verify_hook,
-                extra_source=wechat_copy if wechat["ok"] else None,
+                cwd=temp_dir if len(sources) > 1 else None,
+                _before_verify_hook=adapters.before_verify_hook,
             )
 
-        # The new backup is verified and renamed to its final name: from here on the backup counts as successful, and pruning afterwards must not overturn it
         backup_ok = True
         backup_path = str(final_archive)
     except Exception as exc:  # noqa: BLE001
@@ -590,14 +683,13 @@ def run_backup(
         backup_error = err_str
 
     # Step 5: Prune old copies, only after a verified backup; any failure here is a prune error.
-    if backup_ok:
+    if backup_ok and config.dest_dir is not None and backup_path is not None:
         try:
-            pruned, prune_errors = prune_old_backups(resolved_dest_dir, Path(backup_path), keep=keep)
+            pruned, prune_errors = prune_old_backups(config.dest_dir, Path(backup_path), keep=config.keep)
         except Exception as exc:  # noqa: BLE001 — a pruning failure is only reported and does not affect the verified backup
             prune_errors = [f"prune failed: {exc}"]
 
     finished_iso = datetime.now().astimezone().isoformat(timespec="seconds")
-
     report: dict[str, Any] = {
         "wechat": wechat,
         "refresh": {
@@ -615,26 +707,54 @@ def run_backup(
         "finished": finished_iso,
     }
 
-    json_line = json.dumps(report, ensure_ascii=False)
-
-    # Print to stdout
-    print(json_line)
-
-    # Append to log file
-    try:
-        resolved_log_path.parent.mkdir(parents=True, exist_ok=True)
-        with open(resolved_log_path, "a", encoding="utf-8") as f:
-            f.write(json_line + "\n")
-    except OSError as log_exc:
-        sys.stderr.write(f"Warning: Failed to write to backup log: {log_exc}\n")
-
     if backup_ok and refresh_ok and wechat["ok"]:
         exit_code = 0
     elif backup_ok:
         exit_code = 2
     else:
         exit_code = 1
+    return report, exit_code
 
+
+def run_backup(
+    archive_path: Path | None = None,
+    dest: Path | None = None,
+    keep: int = DEFAULT_KEEP_COUNT,
+    log_path: Path | None = None,
+    password_provider: Callable[[], str] | None = None,
+    refresh_command: list[str] | None = None,
+    find_7z: Callable[[], Path] | None = None,
+    _before_verify_hook: Callable[[Path], None] | None = None,
+    wechat_root: Path | None = None,
+    wechat_key: Path | None = None,
+) -> tuple[dict[str, Any], int]:
+    """Execute weekly refresh and encrypted 7z backup, printing JSON to stdout and appending to the log."""
+    resolved_archive_path = archive_path or get_default_archive_path()
+    resolved_dest_dir = dest if dest is not None else get_path_setting("backup_dest")
+    resolved_log_path = log_path or get_default_log_path()
+
+    config = BackupConfig(
+        archive_path=resolved_archive_path,
+        dest_dir=resolved_dest_dir,
+        keep=keep,
+        wechat_root=wechat_root,
+        wechat_key=wechat_key,
+    )
+    adapters = BackupAdapters(
+        refresh=lambda arc: run_refresh(arc, refresh_command=refresh_command),
+        read_password=password_provider if password_provider is not None else lambda: read_windows_credential(CREDENTIAL_TARGET),
+        find_7z=find_7z if find_7z is not None else find_7z_binary,
+        collect_wechat=collect_wechat,
+        before_verify_hook=_before_verify_hook,
+    )
+    report, exit_code = execute_backup(config, adapters)
+    if resolved_dest_dir is None:
+        sys.stderr.write(report["refresh"]["detail"] + "\n")
+
+    print(json.dumps(report, ensure_ascii=False))
+    log_warning = append_backup_log(resolved_log_path, report)
+    if log_warning is not None:
+        sys.stderr.write(log_warning + "\n")
     return report, exit_code
 
 
@@ -675,7 +795,6 @@ def main(argv: list[str] | None = None) -> None:
     args = parser.parse_args(argv)
     try:
         configure_settings(args.settings)
-        load_settings()
     except ValueError as exc:
         sys.stderr.write(f"Invalid settings: {exc}\n")
         sys.exit(1)

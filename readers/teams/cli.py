@@ -8,12 +8,13 @@ from __future__ import annotations
 import argparse
 import json
 import sys
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
 from readers.archive import Archive, get_default_archive_path
-from readers.backup import get_default_log_path
+from readers.backup import BACKUP_STALE_AFTER as BACKUP_STALE_AFTER
+from readers.backup import get_default_log_path, read_backup_status
 from readers.refresh import (
     RefreshOutcome,
     add_refresh_flags,
@@ -245,42 +246,11 @@ def validate_pagination(limit: int, offset: int = 0) -> None:
         raise ValueError("offset must not be less than 0")
 
 
-# Backups run weekly plus one day of grace; beyond that they count as stale (#21)
-BACKUP_STALE_AFTER = timedelta(days=8)
-
-
 def backup_status(failures: list[str]) -> dict[str, Any]:
-    """Read the backup log (read-only) and report the time of the last successful backup and whether it is stale.
-
-    Bad lines (including bytes that cannot be decoded) are skipped one by one; if the whole file cannot be read it counts as never succeeded and is recorded in failures.
-    """
-    last_success = None
-    finished_at = None
-    try:
-        with get_default_log_path().open("rb") as log:
-            for raw in log:
-                try:
-                    # Strict per-line decoding: a line with undecodable bytes is skipped entirely (UnicodeDecodeError is a ValueError)
-                    entry = json.loads(raw.decode("utf-8"))
-                    if not isinstance(entry, dict) or not isinstance(entry.get("backup"), dict):
-                        continue
-                    if entry["backup"].get("ok") is not True or not isinstance(entry.get("finished"), str):
-                        continue
-                    parsed = datetime.fromisoformat(entry["finished"])
-                    if parsed.tzinfo is None:
-                        continue
-                    last_success, finished_at = entry["finished"], parsed
-                except (ValueError, TypeError):
-                    continue
-    except FileNotFoundError:
-        pass
-    except OSError:
-        failures.append("Cannot read the backup log")
-        last_success, finished_at = None, None
-    return {
-        "last_success": last_success,
-        "stale": finished_at is None or datetime.now(UTC) - finished_at > BACKUP_STALE_AFTER,
-    }
+    """Read the backup log (read-only) and report the time of the last successful backup and whether it is stale."""
+    status, log_failures = read_backup_status(get_default_log_path(), stale_after=BACKUP_STALE_AFTER)
+    failures.extend(log_failures)
+    return status
 
 
 def _now() -> datetime:
