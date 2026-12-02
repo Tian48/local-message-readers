@@ -1202,15 +1202,16 @@ def test_incremental_recent_keeps_equal_timestamps_even_when_ids_repeat(temp_arc
     temp_archive.ingest_messages(
         "line",
         [
+            {"conversation_id": "a", "id": "no_time", "timestamp": 0},
             {"conversation_id": "a", "id": "same", "timestamp": 1},
             {"conversation_id": "b", "id": "same", "timestamp": 1},
             {"conversation_id": "a", "id": "later", "timestamp": 2},
         ],
         source="local",
     )
-    page, truncated, _ = temp_archive.query_recent_messages("line", since=0, limit=1, incremental=True)
+    page, truncated, _ = temp_archive.query_recent_messages("line", since=-1, limit=1, incremental=True)
     assert truncated
-    assert [row["conversation_id"] for row in page] == ["a", "b"]
+    assert [(row["conversation_id"], row["id"]) for row in page] == [("a", "same"), ("b", "same")]
 
 
 def test_empty_successful_cache_snapshot_clears_unread(temp_archive: Archive) -> None:

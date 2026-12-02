@@ -1612,6 +1612,9 @@ class Archive:
         since_ts = parse_time_bound(since, is_end=False)
         if since_ts is None:
             raise ValueError(f"Invalid time format: '{since}'")
+        if incremental:
+            # Older archives use zero for unknown send times; those rows cannot serve as cursors.
+            since_ts = max(0.0, since_ts)
 
         excluded_ids = sorted({cid for cid in (exclude_conversations or ()) if cid})
         # Fetch one extra row to determine truncation

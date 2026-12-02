@@ -58,11 +58,13 @@ def _load_sender_names(conn: Any, tables: set[str]) -> dict[str, str]:
 def _read_thread_parents(conn: Any, tables: set[str]) -> dict[str, str]:
     if "_squareThread" not in tables:
         return {}
-    return {
-        str(r["_threadMid"]): str(r["_chatMid"])
-        for r in conn.execute("SELECT _threadMid, _chatMid FROM _squareThread")
-        if r["_threadMid"] and r["_chatMid"]
-    }
+    parents = {}
+    for row in conn.execute("SELECT _threadMid, _chatMid FROM _squareThread"):
+        thread_id, parent_id = row["_threadMid"], row["_chatMid"]
+        if not thread_id or not parent_id:
+            raise ValueError("LINE thread row is missing its thread or parent conversation id")
+        parents[str(thread_id)] = str(parent_id)
+    return parents
 
 
 def _parse_metadata(raw: str | None) -> dict[str, Any]:
@@ -137,9 +139,10 @@ def read_messages(conn: Any) -> tuple[list[dict[str, Any]], list[str], set[str]]
         try:
             ct = int(ct_raw) if ct_raw is not None else 0
             msg_type, text, files = _normalize_content(ct, r["_text"], r["_contentMetadata"])
-            time_iso, ts_sec = _ts_ms_to_iso_and_sec(r["_createdTime"])
-            if not time_iso:
-                raise ValueError("missing or nonpositive creation time")
+            created_ms = r["_createdTime"]
+            if not isinstance(created_ms, (int, float)) or created_ms <= 0 or int(created_ms) != created_ms:
+                raise ValueError("expected a positive whole number of creation milliseconds")
+            time_iso, ts_sec = _ts_ms_to_iso_and_sec(created_ms)
         except (TypeError, ValueError, OverflowError, OSError) as exc:
             failures.append(f"LINE message {mid} in conversation {conversation_id}: {exc}")
             unavailable_conversations.add(conversation_id)

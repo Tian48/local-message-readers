@@ -376,12 +376,17 @@ def test_malformed_message_time_and_unknown_conversation_are_refresh_failures(tm
         conn.execute(
             "INSERT INTO _message VALUES ('msg_no_time', 'u_bob_fictional', 'u_bob_fictional', NULL, 'Text', 0, NULL)"
         )
+        conn.execute(
+            "INSERT INTO _message VALUES ('msg_fraction_ms', 'u_bob_fictional', 'u_bob_fictional', "
+            "1761297000123.125, 'Text', 0, NULL)"
+        )
     finally:
         conn.close()
     assert line_main(args) == 0
     partial = json.loads(capsys.readouterr().out)
     assert partial["refresh"]["status"] == "partial"
-    assert "msg_no_time" in partial["failures"][0]
+    assert any("msg_no_time" in failure for failure in partial["failures"])
+    assert any("msg_fraction_ms" in failure for failure in partial["failures"])
     assert all(m["conversation_id"] != "u_bob_fictional" for m in partial["messages"])
 
     conn = _open_encrypted_rw(db_file)
@@ -397,3 +402,14 @@ def test_malformed_message_time_and_unknown_conversation_are_refresh_failures(tm
     assert failed["refresh"]["current_up_to"] == before["refresh"]["current_up_to"]
     assert "msg_no_chat" in failed["error"]
     assert "messages" not in failed
+
+    conn = _open_encrypted_rw(db_file)
+    try:
+        conn.execute("DELETE FROM _message WHERE _id = 'msg_no_chat'")
+        conn.execute("INSERT INTO _squareThread (_threadMid, _chatMid) VALUES ('t_invalid_parent', NULL)")
+    finally:
+        conn.close()
+    assert line_main(args) == 1
+    failed_thread = json.loads(capsys.readouterr().out)
+    assert failed_thread["refresh"]["status"] == "failed"
+    assert "parent conversation id" in failed_thread["error"]
