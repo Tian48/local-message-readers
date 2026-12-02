@@ -14,6 +14,7 @@ from typing import Any
 import db_reader
 import key_extractor
 
+from readers.line.keycache import get_line_key_cache_path, load_cached_key, save_cached_key
 from readers.settings import get_path_setting
 
 TEMP_PREFIX = "line-reader-"
@@ -60,9 +61,23 @@ def resolve_line_db_path(db_path: str | Path | None = None) -> Path:
     return candidates[0]
 
 
+def _open_and_validate(snapshot_path: Path, key: str) -> Any:
+    """Open the encrypted snapshot and run a real query to verify the key."""
+    conn = db_reader._open_encrypted(str(snapshot_path), key)
+    try:
+        conn.execute("SELECT 1 FROM sqlite_master LIMIT 1").fetchall()
+    except Exception:
+        try:
+            conn.close()
+        except Exception:  # noqa: BLE001
+            pass
+        raise
+    return conn
+
+
 @contextmanager
-def open_line_snapshot(db_path: Path) -> Iterator[Any]:
-    """Copy the .edb and its WAL/SHM to a per-run temp directory, scan key, and open read-only."""
+def open_line_snapshot(db_path: Path, cache_path: Path | None = None) -> Iterator[Any]:
+    """Copy the .edb and its WAL/SHM to a per-run temp directory, try cached key or scan once, and open read-only."""
     temp_dir = Path(tempfile.mkdtemp(prefix=TEMP_PREFIX))
     conn = None
     try:
@@ -73,11 +88,21 @@ def open_line_snapshot(db_path: Path) -> Iterator[Any]:
             if sidecar.is_file():
                 shutil.copy2(sidecar, temp_dir / sidecar.name)
 
-        key = key_extractor.extract_key(str(snapshot_path), require_consent=False)
-        if not key:
-            raise RuntimeError("Could not extract LINE database key")
+        resolved_cache_path = cache_path if cache_path is not None else get_line_key_cache_path()
+        cached_key = load_cached_key(resolved_cache_path)
+        if cached_key:
+            try:
+                conn = _open_and_validate(snapshot_path, cached_key)
+            except Exception:  # noqa: BLE001
+                conn = None
 
-        conn = db_reader._open_encrypted(str(snapshot_path), key)
+        if conn is None:
+            key = key_extractor.extract_key(str(snapshot_path), require_consent=False)
+            if not key:
+                raise RuntimeError("LINE must be running once so the database key can be read")
+            conn = _open_and_validate(snapshot_path, key)
+            save_cached_key(resolved_cache_path, key)
+
         yield conn
     finally:
         if conn is not None:

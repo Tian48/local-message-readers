@@ -9,6 +9,7 @@ from typing import Any
 
 from readers.archive import Archive
 from readers.line.db import open_line_snapshot, read_conversations, resolve_line_db_path
+from readers.line.keycache import get_line_key_cache_path
 from readers.settings import SETTINGS_HELP
 from readers.settings import configure as configure_settings
 
@@ -43,7 +44,8 @@ def _run(args: argparse.Namespace) -> dict[str, Any]:
             raise ValueError("--limit must be positive")
         db_path = resolve_line_db_path(args.db_path)
         archive = Archive(args.archive_path)
-        with open_line_snapshot(db_path) as conn:
+        cache_path = get_line_key_cache_path(archive.db_path)
+        with open_line_snapshot(db_path, cache_path=cache_path) as conn:
             conversations = read_conversations(conn)
         archive.ingest_conversations("line", conversations, source="local")
         convs = archive.query_conversations("line", limit=args.limit)
