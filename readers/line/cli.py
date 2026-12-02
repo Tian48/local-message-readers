@@ -5,13 +5,83 @@ from __future__ import annotations
 import argparse
 import json
 import sys
+from datetime import datetime
 from typing import Any
 
 from readers.archive import Archive
 from readers.line.db import open_line_snapshot, read_conversations, resolve_line_db_path
 from readers.line.keycache import get_line_key_cache_path
+from readers.line.messages import read_messages
 from readers.settings import SETTINGS_HELP
 from readers.settings import configure as configure_settings
+
+
+def _last_time_sort_key(conv: dict[str, Any]) -> tuple[bool, float]:
+    """Order by last_time as known instant or unknown (unknown sorts oldest and ties)."""
+    raw = conv.get("last_time")
+    try:
+        dt = datetime.fromisoformat(raw.strip()) if isinstance(raw, str) else None
+    except ValueError:
+        dt = None
+    if dt is None or dt.tzinfo is None:
+        return (False, 0.0)
+    return (True, dt.timestamp())
+
+
+def resolve_conversation_with_alternatives(
+    archive: Archive, conversation_arg: str
+) -> tuple[dict[str, Any], list[dict[str, Any]]]:
+    """Resolve a LINE conversation by id or display name, returning (chosen, alternatives)."""
+    conv = archive.get_conversation("line", conversation_arg)
+    if conv:
+        return conv, []
+
+    convs = archive.find_conversations_by_name("line", conversation_arg)
+    if not convs:
+        raise ValueError(f"Conversation not found: '{conversation_arg}'")
+
+    if len(convs) == 1:
+        return convs[0], []
+
+    if all(not c["is_group"] and c["name"] == conversation_arg for c in convs):
+        keyed = sorted(((_last_time_sort_key(c), c) for c in convs), key=lambda kc: kc[0], reverse=True)
+        if len({k for k, _ in keyed}) == len(keyed):
+            alternatives = [
+                {"id": c["id"], "last_time": c.get("last_time") or None}
+                for _, c in keyed[1:]
+            ]
+            return keyed[0][1], alternatives
+
+    details = [
+        f"- id={c['id']}, last_time={c['last_time'] or 'unknown'}, is_group={c['is_group']}"
+        for c in convs
+    ]
+    msg = f"Conversation name '{conversation_arg}' matches multiple conversations; specify one by id:\n" + "\n".join(details)
+    raise ValueError(msg)
+
+
+def _format_message(m: dict[str, Any]) -> dict[str, Any]:
+    ts = m["timestamp"]
+    out: dict[str, Any] = {
+        "id": m["id"],
+        "conversation_id": m["conversation_id"],
+        "time": m["time"],
+        "timestamp": int(ts) if ts == int(ts) else ts,
+        "sender_id": m["sender_id"],
+        "sender": m["sender"],
+        "is_self": m["is_self"],
+        "type": m["type"],
+        "text": m["text"],
+        "edited": m["edited"],
+        "deleted": m["deleted"],
+        "files": m["files"],
+        "attachments": m["attachments"],
+        "quoted": m["quoted"],
+        "sources": m["sources"],
+    }
+    if m.get("thread_id") is not None:
+        out["thread_id"] = m["thread_id"]
+    return out
 
 
 def _parser() -> argparse.ArgumentParser:
@@ -35,6 +105,17 @@ def _parser() -> argparse.ArgumentParser:
         help="List conversations by last message time",
     )
     c.add_argument("--limit", type=int, default=20, help="Maximum number of results (default 20)")
+
+    m = sub.add_parser(
+        "messages",
+        parents=[sub_common],
+        help="Get messages of a conversation (oldest to newest)",
+    )
+    m.add_argument("conversation", help="Conversation name or id")
+    m.add_argument("--limit", type=int, default=50, help="Maximum number of messages (default 50)")
+    m.add_argument("--offset", type=int, default=0, help="Number of newest messages to skip (default 0)")
+    m.add_argument("--start", default=None, help="Start time (ISO 8601, epoch seconds, or local YYYY-MM-DD [HH:MM[:SS]])")
+    m.add_argument("--end", default=None, help="End time (ISO 8601, epoch seconds, or local YYYY-MM-DD [HH:MM[:SS]])")
     return p
 
 
@@ -50,6 +131,40 @@ def _run(args: argparse.Namespace) -> dict[str, Any]:
         archive.ingest_conversations("line", conversations, source="local")
         convs = archive.query_conversations("line", limit=args.limit)
         return {"conversations": convs}
+    if args.cmd == "messages":
+        if args.limit <= 0:
+            raise ValueError("--limit must be positive")
+        if args.offset < 0:
+            raise ValueError("--offset must not be negative")
+        db_path = resolve_line_db_path(args.db_path)
+        archive = Archive(args.archive_path)
+        cache_path = get_line_key_cache_path(archive.db_path)
+        with open_line_snapshot(db_path, cache_path=cache_path) as conn:
+            conversations = read_conversations(conn)
+            messages = read_messages(conn)
+        archive.ingest_conversations("line", conversations, source="local")
+        archive.ingest_messages("line", messages, source="local")
+        conv, alternatives = resolve_conversation_with_alternatives(archive, args.conversation)
+        msgs, truncated = archive.query_messages(
+            channel="line",
+            conversation_id=conv["id"],
+            limit=args.limit,
+            offset=args.offset,
+            start=args.start,
+            end=args.end,
+        )
+        out: dict[str, Any] = {
+            "conversation": {
+                "id": conv["id"],
+                "name": conv["name"],
+                "is_group": conv["is_group"],
+            },
+            "truncated": truncated,
+            "messages": [_format_message(m) for m in msgs],
+        }
+        if alternatives:
+            out["alternatives"] = alternatives
+        return out
     raise ValueError(f"Unsupported command: {args.cmd}")
 
 
