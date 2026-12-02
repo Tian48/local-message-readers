@@ -370,6 +370,7 @@ class Archive:
                     version REAL DEFAULT 0,
                     last_seen TEXT,
                     sources TEXT,
+                    is_official INTEGER DEFAULT 0,
                     PRIMARY KEY (channel, id)
                 )
             """)
@@ -463,6 +464,8 @@ class Archive:
             # Migration: conversation member mri and aliases (for merging 1-to-1 conversations across sources)
             if "member_mris" not in conv_cols:
                 conn.execute("ALTER TABLE conversations ADD COLUMN member_mris TEXT")
+            if "is_official" not in conv_cols:
+                conn.execute("ALTER TABLE conversations ADD COLUMN is_official INTEGER DEFAULT 0")
             conn.execute("""
                 CREATE TABLE IF NOT EXISTS conversation_aliases (
                     channel TEXT NOT NULL,
@@ -578,6 +581,7 @@ class Archive:
                 incoming_ids.add(cid)
                 name = str(c.get("name", cid))
                 is_group = 1 if c.get("is_group") else 0
+                is_official = 1 if c.get("is_official") else 0
                 unread_val = c.get("unread")
                 unread = None if unread_val is None else (1 if unread_val else 0)
 
@@ -600,12 +604,12 @@ class Archive:
                     conn.execute(
                         """
                         INSERT INTO conversations (
-                            channel, id, name, is_group, unread,
+                            channel, id, name, is_group, is_official, unread,
                             last_message_time, last_message_timestamp,
                             version, last_seen, sources, last_seen_in_cache, member_mris
-                        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                         """,
-                        (channel, cid, name, is_group, unread, last_time, last_ts, version, now_iso, sources, last_seen_in_cache, members_json),
+                        (channel, cid, name, is_group, is_official, unread, last_time, last_ts, version, now_iso, sources, last_seen_in_cache, members_json),
                     )
                     ingested += 1
                 else:
@@ -622,6 +626,7 @@ class Archive:
                             UPDATE conversations SET
                                 name = ?,
                                 is_group = ?,
+                                is_official = ?,
                                 unread = ?,
                                 last_message_time = ?,
                                 last_message_timestamp = ?,
@@ -632,7 +637,7 @@ class Archive:
                                 member_mris = COALESCE(?, member_mris)
                             WHERE channel = ? AND id = ?
                             """,
-                            (name, is_group, unread, last_time, last_ts, version, now_iso, sources, cached_seen, members_json, channel, cid),
+                            (name, is_group, is_official, unread, last_time, last_ts, version, now_iso, sources, cached_seen, members_json, channel, cid),
                         )
                         ingested += 1
                     else:

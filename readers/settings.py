@@ -19,6 +19,7 @@ SETTINGS_HELP = "Settings file path (default: %%LOCALAPPDATA%%\\local-message-re
 _SCHEMA = {
     "archive_path": str,
     "profile_dir": str,
+    "line_db_path": str,
     "backup_dest": str,
     "teams_self_id": str,
     "refresh_min_interval_seconds": int,
