@@ -315,14 +315,17 @@ def test_malformed_metadata_records_failure_and_skips_clean_refresh_token(tmp_pa
         conn.close()
 
     code = line_main([*args, "--refresh", "messages", "u_bob_fictional"])
-    assert code == 0
+    assert code == 1
     payload = json.loads(capsys.readouterr().out)
     assert len(payload["failures"]) == 2
     assert any("msg_bob_bad_json" in f for f in payload["failures"])
     assert any("msg_bob_non_obj" in f for f in payload["failures"])
-    assert payload["messages"] == []
+    assert "u_bob_fictional" in payload["error"]
     assert payload["refresh"]["status"] == "partial"
     assert payload["refresh"]["current_up_to"] == previous["refresh"]["current_up_to"]
+    assert line_main([*args, "--no-refresh", "messages", "u_bob_fictional"]) == 0
+    archived = json.loads(capsys.readouterr().out)
+    assert archived["messages"] == previous["messages"]
     assert line_main([*args, "recent", "--since", "0"]) == 0
     recent = json.loads(capsys.readouterr().out)
     assert all(m["conversation_id"] != "u_bob_fictional" for m in recent["messages"])
@@ -356,3 +359,41 @@ def test_subsecond_timestamp_preserves_milliseconds_for_end_round_trip(tmp_path,
     assert line_main(["--settings", str(settings_file), "--no-refresh", "messages", "u_alice_2", "--end", ms_msg["time"]]) == 0
     bounded = json.loads(capsys.readouterr().out)["messages"]
     assert [m["id"] for m in bounded] == ["msg_alice_ms"]
+
+
+def test_malformed_message_time_and_unknown_conversation_are_refresh_failures(tmp_path, monkeypatch, capsys):
+    db_file = tmp_path / "line_fictional.edb"
+    _create_line_messages_db(db_file)
+    settings = write_settings(tmp_path, line_db_path=db_file)
+    monkeypatch.setattr(key_extractor, "extract_key", lambda *_args, **_kwargs: TEST_PASSPHRASE)
+    args = ["--settings", str(settings), "--refresh", "recent", "--since", "-1"]
+    assert line_main(args) == 0
+    before = json.loads(capsys.readouterr().out)
+    assert before["refresh"]["status"] == "ok"
+
+    conn = _open_encrypted_rw(db_file)
+    try:
+        conn.execute(
+            "INSERT INTO _message VALUES ('msg_no_time', 'u_bob_fictional', 'u_bob_fictional', NULL, 'Text', 0, NULL)"
+        )
+    finally:
+        conn.close()
+    assert line_main(args) == 0
+    partial = json.loads(capsys.readouterr().out)
+    assert partial["refresh"]["status"] == "partial"
+    assert "msg_no_time" in partial["failures"][0]
+    assert all(m["conversation_id"] != "u_bob_fictional" for m in partial["messages"])
+
+    conn = _open_encrypted_rw(db_file)
+    try:
+        conn.execute(
+            "INSERT INTO _message VALUES ('msg_no_chat', '', 'u_bob_fictional', 1761297000000, 'Text', 0, NULL)"
+        )
+    finally:
+        conn.close()
+    assert line_main(args) == 1
+    failed = json.loads(capsys.readouterr().out)
+    assert failed["refresh"]["status"] == "failed"
+    assert failed["refresh"]["current_up_to"] == before["refresh"]["current_up_to"]
+    assert "msg_no_chat" in failed["error"]
+    assert "messages" not in failed

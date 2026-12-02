@@ -97,7 +97,7 @@ uv run line-reader conversations
 
 1:1 chats, groups, multi-person rooms, OpenChat rooms, and OpenChat sub-talks appear as conversations; OpenChat threads are not listed as conversations, and their replies are attached to the parent OpenChat room with `thread_id`. Official accounts are archived normally and excluded from `conversations`, `search`, and `recent` unless listed in `line_include_official_conversations` (`messages <official>` still reads them without the allow list). To exclude noisy conversations from `recent`, list their IDs in `line_exclude_conversations` (applied before `--limit`, with `excluded_messages` reported). Refresh throttling uses the same settings as Teams. A partial LINE refresh reports `partial` and retains the last successful `current_up_to`.
 
-LINE `recent` returns the oldest messages strictly after `--since` and keeps all messages tied at the page boundary. To continue, pass the last `time` unchanged. Keep the previous cursor if the refresh is partial or failed. If a name matches multiple conversations, use an ID from the error's `alternatives` list.
+LINE `recent` returns the oldest messages strictly after `--since` and keeps all messages tied at the page boundary. To continue, pass the last `time` unchanged. If a refresh is partial or failed, keep the previous cursor until a successful refresh. Use `--no-refresh` to inspect saved history after a refresh error. `recent` uses send times, so messages added to the archive at or before the cursor require a read from an earlier time. If a name matches multiple conversations, use an ID from the error's `alternatives` list.
 
 ### 5. Teams: download attachments (first sign-in)
 

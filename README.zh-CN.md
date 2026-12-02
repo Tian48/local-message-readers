@@ -97,7 +97,7 @@ uv run line-reader conversations
 
 一对一会话、群组、多人聊天室、OpenChat 社群聊天室与子聊天室都会列为会话；OpenChat 讨论串不会列在会话列表中，其回复会附挂在所属社群聊天室下并带 `thread_id`。官方账号会照常写入归档，默认从 `conversations`、`search` 和 `recent` 排除，除非将 ID 列入 `line_include_official_conversations`（不列入白名单仍可用 `messages <官方账号>` 读取）。若想在 `recent` 跳过噪杂会话，可在 `line_exclude_conversations` 填入会话 ID（在 `--limit` 之前排除并报告 `excluded_messages`）。更新节流沿用 Teams 的设置。LINE 部分更新时会报告 `partial`，并保留上次成功的 `current_up_to`。
 
-LINE 的 `recent` 会从严格晚于 `--since` 的最早消息开始，并保留分页边界上同一时间的所有消息。要继续读取，原样传回最后一条 `time`。更新不完整或失败时，保留原来的游标。同名会话请从错误的 `alternatives` 列表中选择 ID。
+LINE 的 `recent` 会从严格晚于 `--since` 的最早消息开始，并保留分页边界上同一时间的所有消息。要继续读取，原样传回最后一条 `time`。更新不完整或失败时，保留原来的游标，直到下一次成功更新。更新失败后可用 `--no-refresh` 查询已归档的记录。`recent` 按发送时间查询，如果事后补进的消息时间在游标当时或更早，需要从更早的时间重查。同名会话请从错误的 `alternatives` 列表中选择 ID。
 
 ### 5. Teams：下载附件（第一次登录）
 

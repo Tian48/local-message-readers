@@ -136,7 +136,7 @@ def _ts_ms_to_iso_and_sec(ts_ms: int | float | None) -> tuple[str, float]:
     return iso, ts_sec
 
 
-def read_conversations(conn: Any, failures: list[str]) -> list[dict[str, Any]]:
+def read_conversations(conn: Any) -> list[dict[str, Any]]:
     """Read and classify LINE 26.6 conversations from an open decrypted connection."""
     tables = _existing_tables(conn)
     thread_ids = (
@@ -175,8 +175,7 @@ def read_conversations(conn: Any, failures: list[str]) -> list[dict[str, Any]]:
     for r in conn.execute("SELECT _id, _lastUpdatedTime FROM _chat"):
         cid = r["_id"]
         if not cid:
-            failures.append("LINE chat row is missing its conversation id")
-            continue
+            raise ValueError("LINE chat row is missing its conversation id")
         if cid in thread_ids:
             continue
 

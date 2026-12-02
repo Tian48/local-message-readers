@@ -39,7 +39,7 @@ def ingest_line(archive: Archive, db_path: Path) -> LineIngestOutcome:
     cache_path = get_line_key_cache_path(archive.db_path)
     with open_line_snapshot(db_path, cache_path=cache_path) as conn:
         messages, failures, unavailable_conversations = read_messages(conn)
-        conversations = read_conversations(conn, failures)
+        conversations = read_conversations(conn)
     archive.ingest_conversations(CHANNEL, conversations, source="local")
     archive.ingest_messages(CHANNEL, messages, source="local")
     if not failures:

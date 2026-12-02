@@ -22,19 +22,19 @@ class AmbiguousConversation(ValueError):
         self.alternatives = [{"id": c["id"], "last_time": c["last_time"] or None} for c in candidates]
 
 
-def _resolve_conversation(archive: Archive, conversation_arg: str) -> dict[str, Any]:
+def _resolve_conversation(archive: Archive, conversation_arg: str, unavailable: set[str]) -> dict[str, Any]:
     """Resolve a LINE conversation by id or by an unambiguous display name."""
     conv = archive.get_conversation("line", conversation_arg)
-    if conv:
-        return conv
-
-    convs = archive.find_conversations_by_name("line", conversation_arg)
-    if not convs:
-        raise ValueError(f"Conversation not found: '{conversation_arg}'")
-
-    if len(convs) > 1:
-        raise AmbiguousConversation(conversation_arg, convs)
-    return convs[0]
+    if conv is None:
+        convs = archive.find_conversations_by_name("line", conversation_arg)
+        if not convs:
+            raise ValueError(f"Conversation not found: '{conversation_arg}'")
+        if len(convs) > 1:
+            raise AmbiguousConversation(conversation_arg, convs)
+        conv = convs[0]
+    if conv["id"] in unavailable:
+        raise ValueError(f"LINE refresh could not read conversation '{conv['id']}'; use --no-refresh to read the archive")
+    return conv
 
 
 def _format_message(m: dict[str, Any]) -> dict[str, Any]:
@@ -160,8 +160,8 @@ def _run(args: argparse.Namespace) -> dict[str, Any]:
 
 
 def _query(args: argparse.Namespace, archive: Archive, unavailable: set[str]) -> dict[str, Any]:
+    include_official = get_setting("line_include_official_conversations") or []
     if args.cmd == "conversations":
-        include_official = get_setting("line_include_official_conversations") or []
         convs = archive.query_conversations(
             "line",
             limit=args.limit,
@@ -171,17 +171,15 @@ def _query(args: argparse.Namespace, archive: Archive, unavailable: set[str]) ->
         )
         return {"conversations": convs}
     if args.cmd == "messages":
-        conv = _resolve_conversation(archive, args.conversation)
-        msgs, truncated = [], False
-        if conv["id"] not in unavailable:
-            msgs, truncated = archive.query_messages(
-                channel="line",
-                conversation_id=conv["id"],
-                limit=args.limit,
-                offset=args.offset,
-                start=args.start,
-                end=args.end,
-            )
+        conv = _resolve_conversation(archive, args.conversation, unavailable)
+        msgs, truncated = archive.query_messages(
+            channel="line",
+            conversation_id=conv["id"],
+            limit=args.limit,
+            offset=args.offset,
+            start=args.start,
+            end=args.end,
+        )
         return {
             "conversation": {
                 "id": conv["id"],
@@ -193,9 +191,8 @@ def _query(args: argparse.Namespace, archive: Archive, unavailable: set[str]) ->
         }
     if args.cmd == "search":
         keywords = list(dict.fromkeys(args.keywords))
-        conv_id = _resolve_conversation(archive, args.conversation)["id"] if args.conversation else None
+        conv_id = _resolve_conversation(archive, args.conversation, unavailable)["id"] if args.conversation else None
 
-        include_official = get_setting("line_include_official_conversations") or []
         msgs, truncated = archive.search_messages(
             channel="line",
             keyword=keywords,
@@ -225,7 +222,6 @@ def _query(args: argparse.Namespace, archive: Archive, unavailable: set[str]) ->
         return out
     if args.cmd == "recent":
         excluded = get_setting("line_exclude_conversations") or []
-        include_official = get_setting("line_include_official_conversations") or []
         msgs, truncated, excluded_messages = archive.query_recent_messages(
             channel="line",
             since=args.since,

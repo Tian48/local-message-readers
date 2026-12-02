@@ -103,7 +103,7 @@ def read_messages(conn: Any) -> tuple[list[dict[str, Any]], list[str], set[str]]
     """Read and normalize LINE 26.6 messages, attaching OpenChat thread replies to their parent conversation."""
     tables = _existing_tables(conn)
     if "_message" not in tables:
-        return [], ["LINE database is missing the _message table"], set()
+        raise ValueError("LINE database is missing the _message table")
 
     self_id = _read_self_id(conn, tables)
     sender_names = _load_sender_names(conn, tables)
@@ -119,8 +119,7 @@ def read_messages(conn: Any) -> tuple[list[dict[str, Any]], list[str], set[str]]
         mid = r["_id"]
         chat_id = r["_chatId"]
         if not chat_id:
-            failures.append(f"LINE message {mid!r} is missing a conversation id")
-            continue
+            raise ValueError(f"LINE message {mid!r} is missing a conversation id")
 
         chat_id_str = str(chat_id)
         thread_id = chat_id_str if chat_id_str in thread_parents else None
@@ -135,15 +134,17 @@ def read_messages(conn: Any) -> tuple[list[dict[str, Any]], list[str], set[str]]
         is_self = bool(self_id and sender_id == self_id)
 
         ct_raw = r["_contentType"]
-        ct = int(ct_raw) if ct_raw is not None else 0
         try:
+            ct = int(ct_raw) if ct_raw is not None else 0
             msg_type, text, files = _normalize_content(ct, r["_text"], r["_contentMetadata"])
-        except ValueError as exc:
+            time_iso, ts_sec = _ts_ms_to_iso_and_sec(r["_createdTime"])
+            if not time_iso:
+                raise ValueError("missing or nonpositive creation time")
+        except (TypeError, ValueError, OverflowError, OSError) as exc:
             failures.append(f"LINE message {mid} in conversation {conversation_id}: {exc}")
             unavailable_conversations.add(conversation_id)
             continue
 
-        time_iso, ts_sec = _ts_ms_to_iso_and_sec(r["_createdTime"])
         msg: dict[str, Any] = {
             "id": str(mid),
             "conversation_id": conversation_id,
