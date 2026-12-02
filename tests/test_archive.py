@@ -1287,3 +1287,116 @@ def test_search_messages_multi_keyword_enrichment_and_truncation(temp_archive: A
     assert trunc_all is False
     assert [m["id"] for m in all_hits] == ["m1", "m2", "m3", "m4"]
 
+
+def test_archive_migrates_existing_messages_for_thread_id_without_data_loss(tmp_path: Path) -> None:
+    """Existing archives without thread_id on messages/cache_messages migrate cleanly without losing rows."""
+    import sqlite3
+    from contextlib import closing
+
+    db_file = tmp_path / "legacy_no_thread_id.db"
+    with closing(sqlite3.connect(db_file)) as conn:
+        conn.execute("""
+            CREATE TABLE conversations (
+                channel TEXT NOT NULL,
+                id TEXT NOT NULL,
+                name TEXT NOT NULL,
+                is_group INTEGER NOT NULL,
+                unread INTEGER,
+                last_message_time TEXT,
+                last_message_timestamp REAL DEFAULT 0,
+                version REAL DEFAULT 0,
+                last_seen TEXT,
+                sources TEXT,
+                PRIMARY KEY (channel, id)
+            )
+        """)
+        conn.execute("""
+            CREATE TABLE messages (
+                channel TEXT NOT NULL,
+                conversation_id TEXT NOT NULL,
+                id TEXT NOT NULL,
+                time TEXT,
+                timestamp REAL DEFAULT 0,
+                sender_id TEXT,
+                sender TEXT,
+                is_self INTEGER DEFAULT 0,
+                type TEXT,
+                text TEXT,
+                version REAL DEFAULT 0,
+                deleted INTEGER DEFAULT 0,
+                edited INTEGER DEFAULT 0,
+                files TEXT,
+                attachments TEXT,
+                quoted TEXT,
+                sources TEXT,
+                first_seen TEXT,
+                last_seen TEXT,
+                PRIMARY KEY (channel, conversation_id, id)
+            )
+        """)
+        conn.execute("""
+            CREATE TABLE cache_messages (
+                channel TEXT NOT NULL,
+                conversation_id TEXT NOT NULL,
+                id TEXT NOT NULL,
+                time TEXT,
+                timestamp REAL DEFAULT 0,
+                sender_id TEXT,
+                sender TEXT,
+                is_self INTEGER DEFAULT 0,
+                type TEXT,
+                text TEXT,
+                version REAL DEFAULT 0,
+                deleted INTEGER DEFAULT 0,
+                edited INTEGER DEFAULT 0,
+                files TEXT,
+                attachments TEXT,
+                quoted TEXT,
+                last_seen TEXT,
+                PRIMARY KEY (channel, conversation_id, id)
+            )
+        """)
+        conn.execute(
+            "INSERT INTO conversations VALUES ('teams', 'c1', 'Legacy Chat', 0, 0, '2026-11-01T00:00:00+00:00', 1000.0, 1000.0, '2026-11-01T00:00:00+00:00', '[\"cache\"]')"
+        )
+        conn.execute(
+            "INSERT INTO messages VALUES ('teams', 'c1', 'm1', '2026-11-01T00:00:00+00:00', 1000.0, 'u1', 'Alice', 0, 'text', 'Preserved row', 1000.0, 0, 0, '[]', '[]', NULL, '[\"cache\"]', '2026-11-01T00:00:00+00:00', '2026-11-01T00:00:00+00:00')"
+        )
+        conn.execute(
+            "INSERT INTO cache_messages VALUES ('teams', 'c1', 'm1', '2026-11-01T00:00:00+00:00', 1000.0, 'u1', 'Alice', 0, 'text', 'Preserved row', 1000.0, 0, 0, '[]', '[]', NULL, '2026-11-01T00:00:00+00:00')"
+        )
+        conn.execute("PRAGMA user_version = 2")
+        conn.commit()
+
+    archive = Archive(db_path=db_file)
+    with closing(sqlite3.connect(db_file)) as conn:
+        msg_cols = {r[1] for r in conn.execute("PRAGMA table_info(messages)")}
+        cache_cols = {r[1] for r in conn.execute("PRAGMA table_info(cache_messages)")}
+    assert "thread_id" in msg_cols
+    assert "thread_id" in cache_cols
+
+    # Existing message is preserved and emits no thread_id when NULL
+    msgs, truncated = archive.query_messages(channel="teams", conversation_id="c1")
+    assert truncated is False
+    assert len(msgs) == 1
+    assert msgs[0]["text"] == "Preserved row"
+    assert "thread_id" not in msgs[0]
+
+    # New message with thread_id ingests and emits thread_id
+    archive.ingest_messages(
+        channel="line",
+        messages=[{
+            "conversation_id": "open_1",
+            "id": "lm1",
+            "timestamp": 2000.0,
+            "time": "2026-11-01T00:00:00+00:00",
+            "text": "Thread reply",
+            "thread_id": "t_1",
+        }],
+        source="local",
+    )
+    line_msgs, _ = archive.query_messages(channel="line", conversation_id="open_1")
+    assert len(line_msgs) == 1
+    assert line_msgs[0]["thread_id"] == "t_1"
+
+
