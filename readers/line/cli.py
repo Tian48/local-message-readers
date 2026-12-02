@@ -11,8 +11,9 @@ from typing import Any
 from readers.archive import Archive
 from readers.line.sync import refresh_line
 from readers.refresh import add_refresh_flags, validate_refresh_flags
-from readers.settings import SETTINGS_HELP
+from readers.settings import SETTINGS_HELP, get_setting
 from readers.settings import configure as configure_settings
+from readers.timeparse import FORMATS_HELP
 
 
 def _last_time_sort_key(conv: dict[str, Any]) -> tuple[bool, float]:
@@ -117,24 +118,60 @@ def _parser() -> argparse.ArgumentParser:
     m.add_argument("--offset", type=int, default=0, help="Number of newest messages to skip (default 0)")
     m.add_argument("--start", default=None, help="Start time (ISO 8601, epoch seconds, or local YYYY-MM-DD [HH:MM[:SS]])")
     m.add_argument("--end", default=None, help="End time (ISO 8601, epoch seconds, or local YYYY-MM-DD [HH:MM[:SS]])")
+
+    s = sub.add_parser(
+        "search",
+        parents=[sub_common],
+        help="Search message content by one or more keywords (OR; newest N results, returned oldest to newest)",
+    )
+    s.add_argument("keywords", nargs="+", metavar="keyword", help="One or more search keywords (OR)")
+    s.add_argument("--conversation", default="", help="Search only this conversation (display name or id)")
+    s.add_argument(
+        "--limit",
+        type=int,
+        default=20,
+        help="Maximum number of newest results to keep, returned oldest to newest (default 20)",
+    )
+    s.add_argument("--start", default=None, help=f"Start time: {FORMATS_HELP}")
+    s.add_argument("--end", default=None, help=f"End time: {FORMATS_HELP}")
+
+    r = sub.add_parser(
+        "recent",
+        parents=[sub_common],
+        help="Messages from all conversations after a given time (oldest first)",
+    )
+    r.add_argument(
+        "--since",
+        required=True,
+        help=(
+            f"The time you last read up to: {FORMATS_HELP}; passing back the last message's `time` "
+            "is immune to time zone changes. Inclusive"
+        ),
+    )
+    r.add_argument("--limit", type=int, default=100, help="Maximum number of results (default 100)")
     return p
+
+
+def _open_and_refresh(args: argparse.Namespace) -> tuple[Archive, dict[str, Any]]:
+    archive = Archive(args.archive_path)
+    refresh_outcome, _refresh_failures = refresh_line(
+        archive,
+        db_path=args.db_path,
+        force_refresh=getattr(args, "refresh", False),
+        no_refresh=getattr(args, "no_refresh", False),
+    )
+    if refresh_outcome["status"] == "failed" and not archive.query_conversations("line"):
+        raise RuntimeError(
+            f"LINE database source error: {refresh_outcome.get('error')} (no conversations in the archive)"
+        )
+    return archive, refresh_outcome
 
 
 def _run(args: argparse.Namespace) -> dict[str, Any]:
     if args.cmd == "conversations":
         if args.limit <= 0:
             raise ValueError("--limit must be positive")
-        archive = Archive(args.archive_path)
-        refresh_outcome, _refresh_failures = refresh_line(
-            archive,
-            db_path=args.db_path,
-            force_refresh=getattr(args, "refresh", False),
-            no_refresh=getattr(args, "no_refresh", False),
-        )
-        if refresh_outcome["status"] == "failed" and not archive.query_conversations("line"):
-            raise RuntimeError(
-                f"LINE database source error: {refresh_outcome.get('error')} (no conversations in the archive)"
-            )
+        archive, refresh_outcome = _open_and_refresh(args)
         convs = archive.query_conversations("line", limit=args.limit)
         return {"conversations": convs, "refresh": refresh_outcome}
     if args.cmd == "messages":
@@ -142,17 +179,7 @@ def _run(args: argparse.Namespace) -> dict[str, Any]:
             raise ValueError("--limit must be positive")
         if args.offset < 0:
             raise ValueError("--offset must not be negative")
-        archive = Archive(args.archive_path)
-        refresh_outcome, _refresh_failures = refresh_line(
-            archive,
-            db_path=args.db_path,
-            force_refresh=getattr(args, "refresh", False),
-            no_refresh=getattr(args, "no_refresh", False),
-        )
-        if refresh_outcome["status"] == "failed" and not archive.query_conversations("line"):
-            raise RuntimeError(
-                f"LINE database source error: {refresh_outcome.get('error')} (no conversations in the archive)"
-            )
+        archive, refresh_outcome = _open_and_refresh(args)
         conv, alternatives = resolve_conversation_with_alternatives(archive, args.conversation)
         msgs, truncated = archive.query_messages(
             channel="line",
@@ -175,6 +202,65 @@ def _run(args: argparse.Namespace) -> dict[str, Any]:
         if alternatives:
             out["alternatives"] = alternatives
         return out
+    if args.cmd == "search":
+        if args.limit <= 0:
+            raise ValueError("--limit must be positive")
+        if any(not kw.strip() for kw in args.keywords):
+            raise ValueError("Search keyword must not be blank")
+        keywords = list(dict.fromkeys(args.keywords))
+        archive, refresh_outcome = _open_and_refresh(args)
+
+        conv_id = None
+        alternatives: list[dict[str, Any]] = []
+        if args.conversation:
+            conv, alternatives = resolve_conversation_with_alternatives(archive, args.conversation)
+            conv_id = conv["id"]
+
+        msgs, truncated = archive.search_messages(
+            channel="line",
+            keyword=keywords,
+            conversation_id=conv_id,
+            limit=args.limit,
+            start=args.start,
+            end=args.end,
+        )
+        out_messages = []
+        for m in msgs:
+            fmt = _format_message(m)
+            fmt["conversation_name"] = m["conversation_name"]
+            fmt["is_group"] = m["is_group"]
+            fmt["matched_keywords"] = m["matched_keywords"]
+            out_messages.append(fmt)
+
+        out: dict[str, Any] = {
+            "keywords": keywords,
+            "truncated": truncated,
+            "messages": out_messages,
+            "refresh": refresh_outcome,
+        }
+        if len(keywords) == 1:
+            out["keyword"] = keywords[0]
+        if alternatives:
+            out["alternatives"] = alternatives
+        return out
+    if args.cmd == "recent":
+        if args.limit <= 0:
+            raise ValueError("--limit must be positive")
+        archive, refresh_outcome = _open_and_refresh(args)
+        excluded = get_setting("line_exclude_conversations") or []
+        msgs, truncated, excluded_messages = archive.query_recent_messages(
+            channel="line",
+            since=args.since,
+            limit=args.limit,
+            exclude_conversations=excluded,
+        )
+        return {
+            "since": args.since,
+            "truncated": truncated,
+            "excluded_messages": excluded_messages,
+            "messages": [_format_message(m) for m in msgs],
+            "refresh": refresh_outcome,
+        }
     raise ValueError(f"Unsupported command: {args.cmd}")
 
 
