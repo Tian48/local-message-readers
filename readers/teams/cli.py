@@ -7,7 +7,6 @@ from __future__ import annotations
 
 import argparse
 import json
-import os
 import sys
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -15,6 +14,13 @@ from typing import Any
 
 from readers.archive import Archive, get_default_archive_path
 from readers.backup import get_default_log_path
+from readers.refresh import (
+    RefreshOutcome,
+    add_refresh_flags,
+    profile_key,
+    run_refresh,
+    validate_refresh_flags,
+)
 from readers.settings import SETTINGS_HELP, get_setting
 from readers.settings import configure as configure_settings
 from readers.teams.download import download_message
@@ -117,8 +123,7 @@ def _parser() -> argparse.ArgumentParser:
     # Options shared by subcommands: default=argparse.SUPPRESS keeps a subcommand that omits them from overriding values already parsed by the main command line
     sub_common = argparse.ArgumentParser(add_help=False)
     sub_common.add_argument("--archive-path", default=argparse.SUPPRESS, help="Path of the archive SQLite file")
-    sub_common.add_argument("--no-refresh", action="store_true", default=argparse.SUPPRESS, help="Skip the cache refresh and query the existing archive directly")
-    sub_common.add_argument("--refresh", action="store_true", default=argparse.SUPPRESS, help="Force a cache refresh even if the last refresh was recent")
+    add_refresh_flags(sub_common, suppress_defaults=True)
     sub_common.add_argument("--profile-dir", default=argparse.SUPPRESS, help="Teams personal profile path (takes precedence over the settings file)")
     sub_common.add_argument("--settings", default=argparse.SUPPRESS, help=SETTINGS_HELP)
 
@@ -127,8 +132,7 @@ def _parser() -> argparse.ArgumentParser:
         description="Read the local Teams personal client read-only; JSON output goes to stdout",
     )
     p.add_argument("--archive-path", default=None, help="Path of the archive SQLite file")
-    p.add_argument("--no-refresh", action="store_true", default=False, help="Skip the cache refresh and query the existing archive directly")
-    p.add_argument("--refresh", action="store_true", default=False, help="Force a cache refresh even if the last refresh was recent")
+    add_refresh_flags(p, suppress_defaults=False)
     p.add_argument("--profile-dir", default=None, help="Teams personal profile path (takes precedence over the settings file)")
     p.add_argument("--settings", default=None, help=SETTINGS_HELP)
 
@@ -279,57 +283,11 @@ def backup_status(failures: list[str]) -> dict[str, Any]:
     }
 
 
-DEFAULT_REFRESH_MIN_INTERVAL_SECONDS = 120
-
-
 def _now() -> datetime:
     return datetime.now(UTC)
 
 
-def _profile_key(profile_dir: Path) -> str:
-    return os.path.normcase(str(profile_dir.resolve()))
-
-
-def _throttle_reason(archive: Archive, profile_dir: Path) -> str | None:
-    """Return a skip reason when the last clean refresh of this profile is within the interval, else None."""
-    interval = get_setting("refresh_min_interval_seconds")
-    if interval is None:
-        interval = DEFAULT_REFRESH_MIN_INTERVAL_SECONDS
-    if interval <= 0:
-        return None
-    token = archive.get_clean_refresh("teams")
-    if token is None or token[1] != _profile_key(profile_dir):
-        return None
-    elapsed = _now().timestamp() - token[0]
-    if 0 <= elapsed < interval:
-        return f"Last clean refresh was {int(elapsed)}s ago (within {interval}s interval)"
-    return None
-
-
-def _refresh_cache(archive: Archive, profile_dir: Path) -> tuple[str, str | None, list[str]]:
-    """Run one cache refresh and own all throttle bookkeeping. Returns (status, error, failures).
-
-    The throttle token is dropped when the refresh starts and, unless the refresh finished cleanly
-    (success and no per-item failures), dropped again when it ends. A refresh that raises, is killed,
-    reports failures, or fails after a concurrent clean refresh therefore never leaves a token behind.
-    """
-    archive.clear_clean_refresh("teams")
-    clean = False
-    try:
-        if not profile_dir.exists():
-            error = f"Teams personal profile not found ({profile_dir})"
-            return "failed", error, [error]
-        outcome = ingest_cache(archive, profile_dir)
-        if not outcome.success:
-            error = outcome.error or (outcome.failures[0] if outcome.failures else "Cache refresh failed")
-            return "failed", error, list(outcome.failures)
-        if not outcome.failures:
-            archive.set_clean_refresh("teams", _now().timestamp(), _profile_key(profile_dir))
-            clean = True
-        return "ok", None, list(outcome.failures)
-    finally:
-        if not clean:
-            archive.clear_clean_refresh("teams")
+_profile_key = profile_key
 
 
 def _profile_dir(args: argparse.Namespace) -> Path:
@@ -382,31 +340,26 @@ def _run(args: argparse.Namespace) -> dict[str, Any]:
         return import_export(archive, args.path, failures=failures)
 
     profile_dir = _profile_dir(args)
-    refresh_status = "ok"
-    refresh_error: str | None = None
-    refresh_reason: str | None = None
 
-    if getattr(args, "no_refresh", False):
-        refresh_status = "skipped"
-        refresh_reason = "Refresh skipped because --no-refresh was specified"
-    elif not getattr(args, "refresh", False) and (throttle_reason := _throttle_reason(archive, profile_dir)) is not None:
-        refresh_status = "skipped"
-        refresh_reason = throttle_reason
-    else:
-        refresh_status, refresh_error, refresh_failures = _refresh_cache(archive, profile_dir)
-        failures.extend(refresh_failures)
+    def _do_refresh():
+        if not profile_dir.exists():
+            error = f"Teams personal profile not found ({profile_dir})"
+            return RefreshOutcome(success=False, failures=[error], error=error)
+        return ingest_cache(archive, profile_dir)
 
-    current_up_to = archive.get_data_current_up_to("teams")
-    refresh_outcome: dict[str, Any] = {
-        "status": refresh_status,
-        "current_up_to": current_up_to,
-    }
-    if refresh_reason:
-        refresh_outcome["reason"] = refresh_reason
-    if current_up_to is None:
-        refresh_outcome["current_up_to_reason"] = "The Teams cache has never been synced successfully; data currency is unknown"
-    if refresh_status == "failed":
-        refresh_outcome["error"] = refresh_error
+    refresh_outcome, refresh_failures = run_refresh(
+        channel="teams",
+        profile_key=_profile_key(profile_dir),
+        archive=archive,
+        refresh_fn=_do_refresh,
+        force_refresh=getattr(args, "refresh", False),
+        no_refresh=getattr(args, "no_refresh", False),
+        now=_now,
+        channel_label="Teams",
+    )
+    failures.extend(refresh_failures)
+    refresh_status = refresh_outcome["status"]
+    refresh_error = refresh_outcome.get("error")
 
     # A source error must not masquerade as "no conversations": when the refresh fails and the archive holds no Teams data, every query command reports an error
     if refresh_status == "failed" and not archive.query_conversations("teams"):
@@ -534,8 +487,7 @@ def main(argv: list[str] | None = None) -> int:
     sys.stdout.reconfigure(encoding="utf-8")
     parser = _parser()
     args = parser.parse_args(argv)
-    if getattr(args, "refresh", False) and getattr(args, "no_refresh", False):
-        parser.error("--refresh and --no-refresh cannot be used together")
+    validate_refresh_flags(parser, args)
 
     try:
         configure_settings(args.settings)

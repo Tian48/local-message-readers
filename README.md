@@ -8,13 +8,13 @@
 ![Python 3.13+](https://img.shields.io/badge/python-3.13%2B-3776AB)
 ![Platform: Windows](https://img.shields.io/badge/platform-Windows-0078D6)
 
-local-message-readers lets an AI agent on your own Windows PC read your WeChat and Microsoft Teams chats directly, instead of you copying and pasting messages into the conversation. It has two command-line tools, `wechat-reader` and `teams-reader`, that print conversations as JSON, plus a ready-made agent skill (`message-reader`) that tells an agent how to use them.
+local-message-readers lets an AI agent on your own Windows PC read your WeChat, Microsoft Teams, and LINE chats directly, instead of you copying and pasting messages into the conversation. It has three command-line tools, `wechat-reader`, `teams-reader`, and `line-reader`, that print conversations as JSON, plus a ready-made agent skill (`message-reader`) that tells an agent how to use them.
 
 ## What it is and why
 
-Work chatter often lives in WeChat and Teams, and the only way to hand it to an agent used to be to copy it out by hand. These readers open the data that the desktop apps already keep on your computer and answer four questions: which conversations exist, what is in one conversation, which messages contain a keyword, and what is new since a given time.
+Work chatter often lives in WeChat, Teams, and LINE, and the only way to hand it to an agent used to be to copy it out by hand. These readers open the data that the desktop apps already keep on your computer and answer four questions: which conversations exist, what is in one conversation, which messages contain a keyword, and what is new since a given time.
 
-Teams keeps only a rolling window of recent messages in its cache. So `teams-reader` also builds a local archive: every query first merges the Teams cache into a SQLite file, and messages stay there after Teams purges them. Older history can be added by importing the official Teams export.
+Teams keeps only a rolling window of recent messages in its cache, and LINE Desktop does not guarantee that history comes back after a computer replacement. So `teams-reader` and `line-reader` also share a local archive: every query first merges the local data into a SQLite file, and messages stay there afterwards. Older Teams history can be added by importing the official Teams export.
 
 ## Limits
 
@@ -22,11 +22,11 @@ Teams keeps only a rolling window of recent messages in its cache. So `teams-rea
 - **Read only.** There is no function that sends, edits or deletes a message.
 - **Teams personal accounts only.** Messages of a company or school work account cannot be read.
 - **Only what is already on this computer.** If the desktop app was closed or logged out for a while, the messages from that time are not fetched for you. Sync the chat history between your phone and the desktop app first. The readers cannot tell whether the data is complete, so compare the newest message with your phone when it matters.
-- **Not supported:** some WeChat call states, and encrypted WeChat 4.x `.dat` images (`wechat-reader download` reports `encrypted_unsupported` rather than decrypting them).
+- **Not supported:** some WeChat call states, encrypted WeChat 4.x `.dat` images (`wechat-reader download` reports `encrypted_unsupported` rather than decrypting them), and LINE media/file download.
 
 ## Install (for non-developers)
 
-You need a Windows 11 PC, WeChat and/or the Teams desktop app signed in at least once, and an internet connection for the install (the dependencies are downloaded from GitHub). You do not need to install Python: uv installs the right version by itself.
+You need a Windows 11 PC, WeChat, Teams, and/or LINE Desktop signed in at least once, and an internet connection for the install (the dependencies are downloaded from GitHub). You do not need to install Python: uv installs the right version by itself.
 
 All commands below are typed into PowerShell (open the Start menu, type `PowerShell`, press Enter).
 
@@ -47,8 +47,8 @@ All commands below are typed into PowerShell (open the Start menu, type `PowerSh
    uv sync
    ```
 
-4. Check that it works: `uv run wechat-reader --help` and `uv run teams-reader --help` should each print a usage text.
-5. Install the readers as commands that work from any folder: `uv tool install <repo>`. Then `wechat-reader --help` and `teams-reader --help` work anywhere. After you update the code, run `uv tool install --reinstall <repo>` so the commands pick up the change.
+4. Check that it works: `uv run wechat-reader --help`, `uv run teams-reader --help`, and `uv run line-reader --help` should each print a usage text.
+5. Install the readers as commands that work from any folder: `uv tool install <repo>`. Then `wechat-reader --help`, `teams-reader --help`, and `line-reader --help` work anywhere. After you update the code, run `uv tool install --reinstall <repo>` so the commands pick up the change.
 
 Optional: copy `settings.example.toml` to `%LOCALAPPDATA%\local-message-readers\settings.toml` and fill in only the values you need (if you already have a `settings.toml` in `<repo>`, move it there; the copy in `<repo>` is no longer read). Every key is optional, and the file explains each key. A misspelled key stops the command with an error that names the key. Every command also accepts `--settings <file>` to read another file.
 
@@ -84,13 +84,28 @@ cd <repo>
 uv run teams-reader conversations
 ```
 
-Look at `refresh.status` and `refresh.current_up_to` in the JSON: they say whether the sync worked and how far the data reaches. When a query runs within `refresh_min_interval_seconds` (default `120`, configured in `%LOCALAPPDATA%\local-message-readers\settings.toml`; `0` disables throttling) of the last clean refresh of the same Teams profile (one that succeeded with no `failures`), the refresh is skipped (`refresh.status` is `"skipped"` with `refresh.reason`). Pass `--refresh` to force a refresh, or `--no-refresh` to always skip (passing both together is an error); for multi-step investigations, you can pass multiple keywords to `search` in one call, or refresh once with `--refresh` and pass `--no-refresh` for follow-up queries. Both `messages` and `search` keep the newest `--limit` results (returned oldest to newest) and report `truncated`. If you have the official Teams export for older history, add it with `uv run teams-reader import-export <export file>` (take a backup first, see step 5). Querying never changes the unread state in Teams. If you also open a conversation in Teams itself, Teams marks it as read.
+Look at `refresh.status` and `refresh.current_up_to` in the JSON: they say whether the sync worked and how far the data reaches. When a query runs within `refresh_min_interval_seconds` (default `120`, configured in `%LOCALAPPDATA%\local-message-readers\settings.toml`; `0` disables throttling) of the last clean refresh of the same Teams profile (one that succeeded with no `failures`), the refresh is skipped (`refresh.status` is `"skipped"` with `refresh.reason`). Pass `--refresh` to force a refresh, or `--no-refresh` to always skip (passing both together is an error); for multi-step investigations, you can pass multiple keywords to `search` in one call, or refresh once with `--refresh` and pass `--no-refresh` for follow-up queries. Both `messages` and `search` keep the newest `--limit` results (returned oldest to newest) and report `truncated`. If you have the official Teams export for older history, add it with `uv run teams-reader import-export <export file>` (take a backup first, see step 6). Querying never changes the unread state in Teams. If you also open a conversation in Teams itself, Teams marks it as read.
 
 If the profile folder is not in the standard place, set `profile_dir` in `%LOCALAPPDATA%\local-message-readers\settings.toml` or pass `--profile-dir`. To skip noisy conversations in `recent`, list their IDs in `teams_exclude_conversations` in `settings.toml`; exclusion runs before `--limit`, and `recent` reports `excluded_messages` for the whole range (`conversations`, `messages` and `search` still return them).
 
 When looking up a conversation by display name, if multiple 1:1 conversations share that name with distinct `last_time` values, `teams-reader` picks the newest one and lists the others under `alternatives` (`[{id, last_time}]`); if any candidate is a group or two tie on `last_time`, it returns an error listing each `id` so you can pick one.
 
-### 4. Teams: download attachments (first sign-in)
+### 4. LINE: first sync
+
+With LINE Desktop open and logged in once, run:
+
+```powershell
+cd <repo>
+uv run line-reader conversations
+```
+
+`line-reader` copies LINE's encrypted local `.edb` database (plus WAL/SHM) to a temporary directory, extracts the database key from the running LINE process memory (read-only), and caches that key encrypted with Windows DPAPI in `%LOCALAPPDATA%\local-message-readers\line-key-cache.bin`. Later runs reuse the cached key without scanning memory unless the key stops working, in which case it rescans once. If the `.edb` path cannot be auto-detected unambiguously, set `line_db_path` in `settings.toml` or pass `--db-path`.
+
+1:1 chats, groups, multi-person rooms, OpenChat rooms, and OpenChat sub-talks appear as conversations; OpenChat threads are not listed as conversations, and their replies are attached to the parent OpenChat room with `thread_id`. Official accounts are archived normally and excluded from `conversations`, `search`, and `recent` unless listed in `line_include_official_conversations` (`messages <official>` still reads them without the allow list). To exclude noisy conversations from `recent`, list their IDs in `line_exclude_conversations` (applied before `--limit`, with `excluded_messages` reported). Refresh throttling uses the same settings as Teams. A partial LINE refresh reports `partial` and retains the last successful `current_up_to`.
+
+LINE `recent` returns the oldest messages strictly after `--since` and keeps all messages tied at the page boundary. To continue, pass the last `time` unchanged. If a refresh is partial or failed, keep the previous cursor until a successful refresh. Use `--no-refresh` to inspect saved history after a refresh error. `recent` uses send times, so messages added to the archive at or before the cursor require a read from an earlier time. If a name matches multiple conversations, use an ID from the error's `alternatives` list.
+
+### 5. Teams: download attachments (first sign-in)
 
 Message JSON lists each attachment's `name` and `url`. To download files, run:
 
@@ -106,9 +121,9 @@ The first download asks you to sign in with a **device code**: PowerShell shows 
 - The credential is stored in `%LOCALAPPDATA%\local-message-readers\graph-token-cache.bin`, encrypted with DPAPI and tied to your Windows user.
 - **To remove it from this computer**, delete that file. **To revoke the grant itself**, open your Microsoft account's privacy page, go to Apps and services, and remove Microsoft Graph Command Line Tools.
 
-### 5. Weekly backup
+### 6. Weekly backup
 
-Teams purges old cache, so the archive is worth backing up. The weekly job refreshes the archive and writes an encrypted 7-Zip backup of the Teams archive and the raw WeChat data (including the key). You need to provide:
+Teams purges old cache, so the archive is worth backing up. The weekly job refreshes Teams and writes an encrypted 7-Zip backup of the shared archive (covering both Teams and LINE history; the raw LINE database is not backed up separately) and the raw WeChat data (including the key). You need to provide:
 
 1. **7-Zip**, installed (for example `winget install 7zip.7zip`).
 2. **PowerShell 7** (`pwsh`), installed (`winget install Microsoft.PowerShell`).
@@ -132,7 +147,7 @@ To run a backup right now: `uv run python -m readers.backup --dest "<existing fo
 
 ## Using it with an agent
 
-The skill in `skills/message-reader/` teaches an agent to query WeChat and Teams, check how fresh the data is, handle duplicate conversation names, and report where the data may be incomplete. Make the folder visible to your agent:
+The skill in `skills/message-reader/` teaches an agent to query WeChat, Teams, and LINE, check how fresh the data is, handle duplicate conversation names, and report where the data may be incomplete. Make the folder visible to your agent:
 
 - **Claude Code:** create a link to it in the skills folder of the project or user profile where you want to use it:
 
@@ -142,7 +157,7 @@ The skill in `skills/message-reader/` teaches an agent to query WeChat and Teams
 
 - **Other agents:** point the agent at `skills/message-reader/SKILL.md`, or paste it into the agent's instructions.
 
-From any other folder, the agent runs the installed commands `wechat-reader ...` and `teams-reader ...` (step 1.5). Tell it where `<repo>` is anyway. Query output is written to `<repo>/fixtures/local/`, which git ignores. `AGENTS.md` describes every command and option in full.
+From any other folder, the agent runs the installed commands `wechat-reader ...`, `teams-reader ...`, and `line-reader ...` (step 1.5). Tell it where `<repo>` is anyway. Query output is written to `<repo>/fixtures/local/`, which git ignores. `AGENTS.md` describes every command and option in full.
 
 ## Privacy
 
@@ -154,6 +169,7 @@ From any other folder, the agent runs the installed commands `wechat-reader ...`
 ## Credits
 
 - [wechat-cli](https://github.com/huohuoer/wechat-cli) (Apache-2.0) reads the WeChat database and extracts its key. This project installs it from a pinned fork so that installs keep working if the upstream disappears.
+- [line-summary](https://github.com/yung13yubabie/line-summary) (pinned at `52bbec9` via fork packaging) extracts the LINE database key from memory and opens the encrypted wxSQLite3 database read-only.
 - [ccl_chrome_indexeddb](https://github.com/cclgroupltd/ccl_chrome_indexeddb) and [ccl_simplesnappy](https://github.com/cclgroupltd/ccl_simplesnappy) (MIT) by CCL Forensics read the browser-style database where Teams keeps its cache.
 - [uv](https://docs.astral.sh/uv/) and [MSAL for Python](https://github.com/AzureAD/microsoft-authentication-library-for-python) handle environments and the Microsoft sign-in.
 

@@ -1,6 +1,53 @@
 version = 1
-revision = 5
+revision = 2
 requires-python = ">=3.13"
+
+[[package]]
+name = "apsw-sqlite3mc"
+version = "3.50.4.0"
+source = { registry = "https://pypi.org/simple" }
+sdist = { url = "https://files.pythonhosted.org/packages/81/b9/63587d91c5d7b6db7ab23b9f96b3c22bddc32453c0e7b6580cc8cde13fb2/apsw-sqlite3mc-3.50.4.0.tar.gz", hash = "sha256:44f45a520435f3d20d8cb5440e293418689820dfa85e8df4d37e6fc102d1daa9", size = 4327003, upload-time = "2025-08-01T19:13:01.254Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/bc/af/314724eb24e581dc5122c350a9c7f7d84702dfc446937984d136c579dca6/apsw_sqlite3mc-3.50.4.0-cp313-cp313-macosx_10_13_x86_64.whl", hash = "sha256:779b1f227f1ff945a0e693a72bd393a0f3acad4399edcdb054ee4c8f70bb4d2b", size = 2131956, upload-time = "2025-08-01T19:11:32.696Z" },
+    { url = "https://files.pythonhosted.org/packages/82/37/b844a3cd51f5caf19ff46a54e2735e0d5f3749f2bceb3da7beaf16f84b0a/apsw_sqlite3mc-3.50.4.0-cp313-cp313-macosx_11_0_arm64.whl", hash = "sha256:b7b7c48b14f8d2649efd792a9bc2f3c8467af6588588aca1217af0a344e7d492", size = 2021453, upload-time = "2025-08-01T19:11:34.528Z" },
+    { url = "https://files.pythonhosted.org/packages/90/68/1da6d6a08c798413587a64faf2b218741f39523a58dbfa9c0bd7dea317f4/apsw_sqlite3mc-3.50.4.0-cp313-cp313-manylinux_2_28_aarch64.whl", hash = "sha256:4b306ca82049dfa39ab427c0a978263cef8df0dd9f918920d4450ba2f02757e7", size = 8054964, upload-time = "2025-08-01T19:11:35.951Z" },
+    { url = "https://files.pythonhosted.org/packages/2a/27/918fd3402d85172deb4ce9e7ff93d0f83a7255ecb5802795f83863eb10e8/apsw_sqlite3mc-3.50.4.0-cp313-cp313-manylinux_2_28_armv7l.manylinux_2_31_armv7l.whl", hash = "sha256:0178fd79184469702ddf9efd9e8a0f4ba674a12bbf03484f153466dcb9befb53", size = 7633415, upload-time = "2025-08-01T19:11:37.49Z" },
+    { url = "https://files.pythonhosted.org/packages/19/a7/5a0bfa93cfc6eb0f3d689f4443b571dd6a1e831faa0d1ea232fdb529e964/apsw_sqlite3mc-3.50.4.0-cp313-cp313-manylinux_2_28_i686.whl", hash = "sha256:fc62704869351a6ff1bb1ab21185ccfc12104a98fb6f71d0c76b44ee84d2fa3d", size = 8192021, upload-time = "2025-08-01T19:11:39.127Z" },
+    { url = "https://files.pythonhosted.org/packages/9d/34/b62eba143c5c5c72ccb5b6f170dd602f8ecee1578150a8c78d1c99ac754d/apsw_sqlite3mc-3.50.4.0-cp313-cp313-manylinux_2_28_x86_64.whl", hash = "sha256:5920bd1fab3bff7bf723e5bc47497482655cfcf5685f0fa61111550c89d4c650", size = 8414728, upload-time = "2025-08-01T19:11:40.784Z" },
+    { url = "https://files.pythonhosted.org/packages/11/c8/0abcf25f0fec6f9378c6961cc28cc604f778fbfcb41df076351a608d18b9/apsw_sqlite3mc-3.50.4.0-cp313-cp313-musllinux_1_2_aarch64.whl", hash = "sha256:e8ac37b844612b926870c2a38d2d529abe4c39f1e124e54e61d8a910435f5031", size = 7994572, upload-time = "2025-08-01T19:11:42.695Z" },
+    { url = "https://files.pythonhosted.org/packages/ec/db/427e948308c909a218abb6576f2e6e604a0957a3dd1e179e36a9b7f70b35/apsw_sqlite3mc-3.50.4.0-cp313-cp313-musllinux_1_2_armv7l.whl", hash = "sha256:4cc6a17ebedf2b0d3dece4cb8adcb7e9720753d534d3516f99f32087c50ec716", size = 7658805, upload-time = "2025-08-01T19:11:44.279Z" },
+    { url = "https://files.pythonhosted.org/packages/50/38/94c847f23035e4a904c0c203052c2401cfe91db0ca3fa085e713aed98077/apsw_sqlite3mc-3.50.4.0-cp313-cp313-musllinux_1_2_i686.whl", hash = "sha256:073cd65c713ef686a634bdd9e654a4a0b84b157c6a26a08cd0addbb742e811cd", size = 8265112, upload-time = "2025-08-01T19:11:46.461Z" },
+    { url = "https://files.pythonhosted.org/packages/02/cf/502a0a3a73ff1e2160b9a045f9bbdbfc6b2c40cd695c396798cc43aeea19/apsw_sqlite3mc-3.50.4.0-cp313-cp313-musllinux_1_2_x86_64.whl", hash = "sha256:2ae91bc5f23e8c97f05e565667af7ba969aed82b51ef6e4298725847c97d6d78", size = 8363858, upload-time = "2025-08-01T19:11:48.107Z" },
+    { url = "https://files.pythonhosted.org/packages/3a/60/27e28fc78b96482df2263dfaa662342df1aefffe8ac9419741152c558a83/apsw_sqlite3mc-3.50.4.0-cp313-cp313-win32.whl", hash = "sha256:44be8a45705f57697383da271d5ff69625ed562a4de69125e143484fc93ec818", size = 1740910, upload-time = "2025-08-01T19:11:50.022Z" },
+    { url = "https://files.pythonhosted.org/packages/47/1e/56452baabdd01b90f4c68ff252d79226a38f64462bea6d9a87e84eda7d4b/apsw_sqlite3mc-3.50.4.0-cp313-cp313-win_amd64.whl", hash = "sha256:714e1616a46b1e9a67aee1ea562e3d9603f8c9fddbe0bcc7914458e120ca3bc2", size = 1941693, upload-time = "2025-08-01T19:11:51.515Z" },
+    { url = "https://files.pythonhosted.org/packages/48/40/bd72d6b51d3a9f6f51d138f51440087397391997f2857cc1daeadaa90ba2/apsw_sqlite3mc-3.50.4.0-cp313-cp313-win_arm64.whl", hash = "sha256:aba9d4703da3587fc3c259f314d8388ec65f6e1e5de0fe902b5c81d1787981dc", size = 1724618, upload-time = "2025-08-01T19:11:52.822Z" },
+    { url = "https://files.pythonhosted.org/packages/88/0b/a5cf0fced6441a9af235a25f854d986a0580d92bd82461aa437cf4c48f2a/apsw_sqlite3mc-3.50.4.0-cp314-cp314-macosx_10_13_x86_64.whl", hash = "sha256:7d56a6f465d194b47f1751c78f9d6f54eba67a238758ea93b29f09182197d9d8", size = 2131621, upload-time = "2025-08-01T19:11:54.329Z" },
+    { url = "https://files.pythonhosted.org/packages/da/96/2da663f99d4882ead25ec0eaaa77c62b135ff3f44ac1d61f435e37214d92/apsw_sqlite3mc-3.50.4.0-cp314-cp314-macosx_11_0_arm64.whl", hash = "sha256:e1c9a6e3a7e8520b4217fe726d61a310212fc3bd4a17072186bdf3e600c5ba08", size = 2022137, upload-time = "2025-08-01T19:11:56.195Z" },
+    { url = "https://files.pythonhosted.org/packages/74/29/0f7e183500796044bd2cc662bdf793bb732727f787f8371783ea0202d97e/apsw_sqlite3mc-3.50.4.0-cp314-cp314-manylinux_2_28_aarch64.whl", hash = "sha256:713667918a51a8c6bdfd42e8d324def0f6a13cfde49762e87018ab82d0c73e76", size = 8054627, upload-time = "2025-08-01T19:11:57.709Z" },
+    { url = "https://files.pythonhosted.org/packages/60/cb/802e7a07d66408697062cb6abb53f93edde028cbb9dd8ada5edffd44e275/apsw_sqlite3mc-3.50.4.0-cp314-cp314-manylinux_2_28_armv7l.manylinux_2_31_armv7l.whl", hash = "sha256:54b6ef1cd0de24c9801c0efff13e55d90c4244e06272f88a2abea9f8460a7695", size = 7628743, upload-time = "2025-08-01T19:11:59.318Z" },
+    { url = "https://files.pythonhosted.org/packages/c1/de/2f003232a7087aa9d2a595fb2019848a7dbeda6b2516485095911acae7d8/apsw_sqlite3mc-3.50.4.0-cp314-cp314-manylinux_2_28_i686.whl", hash = "sha256:bf2bcb8a100fc63f47710b31a347b4f148b3d3b4d5f98029d935fde5d137c0b3", size = 8192866, upload-time = "2025-08-01T19:12:00.85Z" },
+    { url = "https://files.pythonhosted.org/packages/32/b4/3f3fb5e8e14852f10f2bba8c4ee19dcdd918b698b71d274fbd42fa28eba2/apsw_sqlite3mc-3.50.4.0-cp314-cp314-manylinux_2_28_x86_64.whl", hash = "sha256:0352b6ed06ae30cbc05eab89240e2a3614a20b43ce1b6edfd9ae8bd7e8da961d", size = 8410946, upload-time = "2025-08-01T19:12:02.754Z" },
+    { url = "https://files.pythonhosted.org/packages/90/e0/e832d53e0099bd2aca8524c93df25069ede78be19f7c73be5cb7d021fcdc/apsw_sqlite3mc-3.50.4.0-cp314-cp314-musllinux_1_2_aarch64.whl", hash = "sha256:63ca751bc22f4416aa04649f4e213a530ceed8f80c5ddef2a774a4fe04fb49d4", size = 7994711, upload-time = "2025-08-01T19:12:05.019Z" },
+    { url = "https://files.pythonhosted.org/packages/51/15/6185aef06c6d95146411170f3d35a54c810155b8b70f1a31071e634b5cb4/apsw_sqlite3mc-3.50.4.0-cp314-cp314-musllinux_1_2_armv7l.whl", hash = "sha256:43a706619ec48bf7ec7d2302f8a703a62e45764a7c479fd788628f770abc5cad", size = 7647832, upload-time = "2025-08-01T19:12:06.612Z" },
+    { url = "https://files.pythonhosted.org/packages/fd/87/963ee90e825529f621b134fd82db58e422d5dbf321b05f7b61d9cf715a2f/apsw_sqlite3mc-3.50.4.0-cp314-cp314-musllinux_1_2_i686.whl", hash = "sha256:e6563bc886af9be22c845ebb04dd7ddf71be17a09d8002211538d26c2627ee0f", size = 8266176, upload-time = "2025-08-01T19:12:08.162Z" },
+    { url = "https://files.pythonhosted.org/packages/64/82/60494d246182f3bcefd0e2cb7e37b84b8be5a917cf1b9cd694b5b3273577/apsw_sqlite3mc-3.50.4.0-cp314-cp314-musllinux_1_2_x86_64.whl", hash = "sha256:8176816ddb609f0dc8a82cf0c19672c5e00ebbd60027602e00ba00cb6eb7ab5e", size = 8362376, upload-time = "2025-08-01T19:12:10.815Z" },
+    { url = "https://files.pythonhosted.org/packages/63/53/d55959c9a8e0db4f92eff48603d1b30481256aae7b811104c8300ffb14aa/apsw_sqlite3mc-3.50.4.0-cp314-cp314-win32.whl", hash = "sha256:241b036ee69894244ba5d2bde14b0c79aa30d68f3f1e0bdd07ddc09b910bf419", size = 1776276, upload-time = "2025-08-01T19:12:12.88Z" },
+    { url = "https://files.pythonhosted.org/packages/96/aa/c5e79c96664de78ee139f5dae99b9f82d8b5f2ccdeb61ee29610721ce068/apsw_sqlite3mc-3.50.4.0-cp314-cp314-win_amd64.whl", hash = "sha256:384cb3da8f566b7f63cb11f2bc6be7531ff97571e63e43059830718a29349c1b", size = 1991504, upload-time = "2025-08-01T19:12:14.29Z" },
+    { url = "https://files.pythonhosted.org/packages/25/a8/2e4287d17c03c21d202d69f1465028eb1b35feb4f342391f600b8be8caba/apsw_sqlite3mc-3.50.4.0-cp314-cp314-win_arm64.whl", hash = "sha256:bec7ede98a59152438a41c4abe598de2f5fe12e184dbc99ae7dcdeee4ecba2ae", size = 1771024, upload-time = "2025-08-01T19:12:16.02Z" },
+    { url = "https://files.pythonhosted.org/packages/df/d7/8b0778db32343b12a3ca245d8c51c3a247f9f8c35655d53307686352b5c6/apsw_sqlite3mc-3.50.4.0-cp314-cp314t-macosx_10_13_x86_64.whl", hash = "sha256:a6c94634e81ea9f13ec2b787380bacea69d3773c335d3a40db3e17f9ee881111", size = 2138644, upload-time = "2025-08-01T19:12:18.008Z" },
+    { url = "https://files.pythonhosted.org/packages/9f/1b/6d6e6df48605f7235887ecf82e221ba645a25fa77a55e1a9f72e4ead0111/apsw_sqlite3mc-3.50.4.0-cp314-cp314t-macosx_11_0_arm64.whl", hash = "sha256:ea5bdafbe968fe9fb8650a701cf665dde7740caadddab87cb1f565b4d151fb0e", size = 2031045, upload-time = "2025-08-01T19:12:19.815Z" },
+    { url = "https://files.pythonhosted.org/packages/35/1f/975946f9066f8dca9164850ade5e7ab39c8c194189d7354a813231e728c5/apsw_sqlite3mc-3.50.4.0-cp314-cp314t-manylinux_2_28_aarch64.whl", hash = "sha256:debfd926dfc05c13cec221d0866619250ba4a397361368936b8b784d9816d45e", size = 8068836, upload-time = "2025-08-01T19:12:21.26Z" },
+    { url = "https://files.pythonhosted.org/packages/d7/46/2555986957b65d6975a483ca7a75a7620a3bfdd459920a86a373bfabcde7/apsw_sqlite3mc-3.50.4.0-cp314-cp314t-manylinux_2_28_armv7l.manylinux_2_31_armv7l.whl", hash = "sha256:3f893fe740d2f0cd9c3a830d6f67528093ca0ce1cb3f85a118d325036d4eea7a", size = 7609312, upload-time = "2025-08-01T19:12:23.265Z" },
+    { url = "https://files.pythonhosted.org/packages/1b/52/9b0bb5f6b59f08e8717364ebb2eaebf277cc9f88c8941c05d798593582d6/apsw_sqlite3mc-3.50.4.0-cp314-cp314t-manylinux_2_28_i686.whl", hash = "sha256:bb4ae60c6ca94ad060f54ca3db22d813673203230e23090919fc3879aa5ab40a", size = 8177952, upload-time = "2025-08-01T19:12:25.307Z" },
+    { url = "https://files.pythonhosted.org/packages/3c/14/d7aee156ae85c452dcd2dce73c9dd4013b097f1bcc1ce8e4e5bdadf2e7ab/apsw_sqlite3mc-3.50.4.0-cp314-cp314t-manylinux_2_28_x86_64.whl", hash = "sha256:ea3d522175e180089c0ae29bdeee9955ee89cc51a50cb1a1d9f109833e9b316f", size = 8405963, upload-time = "2025-08-01T19:12:26.912Z" },
+    { url = "https://files.pythonhosted.org/packages/8c/18/334c7a30e4f9ce784834281bcc7a7f80bbfa9338840cde826eb9d26d8f03/apsw_sqlite3mc-3.50.4.0-cp314-cp314t-musllinux_1_2_aarch64.whl", hash = "sha256:4d997ebfd8df15167c5fc4150e6d6a0f91393bad361672a37811dd484a0c3287", size = 8011702, upload-time = "2025-08-01T19:12:29.284Z" },
+    { url = "https://files.pythonhosted.org/packages/32/c7/db0d93823eb0389bef9c915f16313294721f7b8711ae4cc072d8ca4e5257/apsw_sqlite3mc-3.50.4.0-cp314-cp314t-musllinux_1_2_armv7l.whl", hash = "sha256:b573c2bec0484a08420fba9ce400110c9da2fd91a952cc7dbd4f60cdd087fdeb", size = 7630380, upload-time = "2025-08-01T19:12:30.896Z" },
+    { url = "https://files.pythonhosted.org/packages/19/0f/b201c850019418d666c079420b7659fc469ab0f1bd84e34c0b3d3d68d96d/apsw_sqlite3mc-3.50.4.0-cp314-cp314t-musllinux_1_2_i686.whl", hash = "sha256:684b65647393d71a4edb0afef6b6c407e7634f378390d98d03c2654bc3be474b", size = 8234088, upload-time = "2025-08-01T19:12:32.975Z" },
+    { url = "https://files.pythonhosted.org/packages/73/17/0311c927f28dd46c4a4ac023d89e29676876bcdbf84c999ee4ccbcdfd5ce/apsw_sqlite3mc-3.50.4.0-cp314-cp314t-musllinux_1_2_x86_64.whl", hash = "sha256:7b80d44590a3d81598e5bb64c406c90e4e269fd81b990e81d50c4d0bbcb037d3", size = 8350848, upload-time = "2025-08-01T19:12:35.21Z" },
+    { url = "https://files.pythonhosted.org/packages/d8/d7/5a86e98d8c496af28e346c5877478a4f41fe8eb156c8f257544c6349ddcb/apsw_sqlite3mc-3.50.4.0-cp314-cp314t-win32.whl", hash = "sha256:0a8256011a54e18aeb6d24796ff523c662664e25eecbd6d4f850dcfecda3af23", size = 1787222, upload-time = "2025-08-01T19:12:37.111Z" },
+    { url = "https://files.pythonhosted.org/packages/59/22/27d9f28bf6c147a3f57769fbf63acf51713b4bcf11f2df2b0faff626581e/apsw_sqlite3mc-3.50.4.0-cp314-cp314t-win_amd64.whl", hash = "sha256:0bdf3f0d0c00b36ea3a60de6656f012344f51475cbf6a62d3b07357466821db2", size = 2006096, upload-time = "2025-08-01T19:12:38.896Z" },
+    { url = "https://files.pythonhosted.org/packages/73/5a/3c93a8381f27385228fefc87951e7e43b25b25c254a3b4d65f9a2297eebb/apsw_sqlite3mc-3.50.4.0-cp314-cp314t-win_arm64.whl", hash = "sha256:8db9be66b98798845a7c159cec65bcd558c3b6aa90d4f4c17c2bfb57975df6aa", size = 1774515, upload-time = "2025-08-01T19:12:40.354Z" },
+]
 
 [[package]]
 name = "brotli"
@@ -429,6 +476,14 @@ wheels = [
 ]
 
 [[package]]
+name = "line-summary"
+version = "0.1.0"
+source = { git = "https://github.com/Tian48/line-summary?rev=e9a175a1e8321c6ab72ec60ccb90dee947dffeba#e9a175a1e8321c6ab72ec60ccb90dee947dffeba" }
+dependencies = [
+    { name = "apsw-sqlite3mc" },
+]
+
+[[package]]
 name = "local-message-readers"
 version = "0.3.0"
 source = { editable = "." }
@@ -436,6 +491,7 @@ dependencies = [
     { name = "ccl-chromium-reader" },
     { name = "ccl-simplesnappy" },
     { name = "ijson" },
+    { name = "line-summary" },
     { name = "msal" },
     { name = "msal-extensions" },
     { name = "wechat-cli" },
@@ -452,6 +508,7 @@ requires-dist = [
     { name = "ccl-chromium-reader", git = "https://github.com/cclgroupltd/ccl_chrome_indexeddb?rev=1bc482c0078cad4288ad0a0072ef46d7d7929596" },
     { name = "ccl-simplesnappy", git = "https://github.com/cclgroupltd/ccl_simplesnappy?rev=3d085230baa8c46cf2090ebba29bf6e8eab31087" },
     { name = "ijson", specifier = ">=3.6.0" },
+    { name = "line-summary", git = "https://github.com/Tian48/line-summary?rev=e9a175a1e8321c6ab72ec60ccb90dee947dffeba" },
     { name = "msal", specifier = ">=1.39.0" },
     { name = "msal-extensions", specifier = ">=1.3.1" },
     { name = "wechat-cli", git = "https://github.com/sean3808/wechat-cli?rev=acfcd609c1d2fb75c67a0f13339eb3eb1810d55e" },

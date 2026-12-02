@@ -88,7 +88,7 @@ def _row_to_message(r: sqlite3.Row, has_sources: bool = True) -> dict[str, Any]:
     files = _parse_json_field(r["files"], [])
     quoted = _parse_json_field(r["quoted"], None)
     sources = _load_sources(r["sources"]) if has_sources else ["cache"]
-    return {
+    msg = {
         "id": r["id"],
         "conversation_id": r["conversation_id"],
         "time": r["time"],
@@ -106,6 +106,13 @@ def _row_to_message(r: sqlite3.Row, has_sources: bool = True) -> dict[str, Any]:
         "quoted": quoted,
         "sources": sources,
     }
+    try:
+        thread_id = r["thread_id"]
+    except (IndexError, KeyError):
+        thread_id = None
+    if thread_id is not None:
+        msg["thread_id"] = thread_id
+    return msg
 
 
 def _merge_sources(raw: str | None, source: str) -> str:
@@ -113,6 +120,28 @@ def _merge_sources(raw: str | None, source: str) -> str:
     if source not in sources:
         sources.append(source)
     return json.dumps(sources)
+
+
+def _official_filter_sql(
+    conv_alias: str,
+    conv_id_expr: str,
+    *,
+    exclude_official: bool,
+    include_official_ids: Collection[str] | None,
+) -> tuple[str, list[Any]]:
+    """Build SQL predicate and parameters to exclude official accounts unless allow-listed."""
+    if not exclude_official:
+        return "", []
+    included = sorted({cid for cid in (include_official_ids or ()) if cid})
+    if not included:
+        return f"COALESCE({conv_alias}.is_official, 0) = 0", []
+    placeholders = ", ".join("?" for _ in included)
+    return f"(COALESCE({conv_alias}.is_official, 0) = 0 OR {conv_id_expr} IN ({placeholders}))", included
+
+
+def _omit_conversations_sql(column: str, ids: Collection[str]) -> str:
+    placeholders = ", ".join("?" for _ in ids)
+    return f" AND {column} NOT IN ({placeholders})" if ids else ""
 
 
 def get_default_data_dir() -> Path:
@@ -370,6 +399,7 @@ class Archive:
                     version REAL DEFAULT 0,
                     last_seen TEXT,
                     sources TEXT,
+                    is_official INTEGER DEFAULT 0,
                     PRIMARY KEY (channel, id)
                 )
             """)
@@ -391,6 +421,7 @@ class Archive:
                     files TEXT,
                     attachments TEXT,
                     quoted TEXT,
+                    thread_id TEXT,
                     sources TEXT,
                     first_seen TEXT,
                     last_seen TEXT,
@@ -415,6 +446,7 @@ class Archive:
                     files TEXT,
                     attachments TEXT,
                     quoted TEXT,
+                    thread_id TEXT,
                     last_seen TEXT,
                     PRIMARY KEY (channel, conversation_id, id)
                 )
@@ -431,6 +463,8 @@ class Archive:
                 cols = [c[1] for c in conn.execute(f"PRAGMA table_info({table})")]
                 if "attachments" not in cols:
                     conn.execute(f"ALTER TABLE {table} ADD COLUMN attachments TEXT")
+                if "thread_id" not in cols:
+                    conn.execute(f"ALTER TABLE {table} ADD COLUMN thread_id TEXT")
 
             # Migration: Ensure last_seen_in_cache column exists in conversations table
             conv_cols = [c[1] for c in conn.execute("PRAGMA table_info(conversations)").fetchall()]
@@ -463,6 +497,8 @@ class Archive:
             # Migration: conversation member mri and aliases (for merging 1-to-1 conversations across sources)
             if "member_mris" not in conv_cols:
                 conn.execute("ALTER TABLE conversations ADD COLUMN member_mris TEXT")
+            if "is_official" not in conv_cols:
+                conn.execute("ALTER TABLE conversations ADD COLUMN is_official INTEGER DEFAULT 0")
             conn.execute("""
                 CREATE TABLE IF NOT EXISTS conversation_aliases (
                     channel TEXT NOT NULL,
@@ -578,6 +614,7 @@ class Archive:
                 incoming_ids.add(cid)
                 name = str(c.get("name", cid))
                 is_group = 1 if c.get("is_group") else 0
+                is_official = 1 if c.get("is_official") else 0
                 unread_val = c.get("unread")
                 unread = None if unread_val is None else (1 if unread_val else 0)
 
@@ -600,12 +637,12 @@ class Archive:
                     conn.execute(
                         """
                         INSERT INTO conversations (
-                            channel, id, name, is_group, unread,
+                            channel, id, name, is_group, is_official, unread,
                             last_message_time, last_message_timestamp,
                             version, last_seen, sources, last_seen_in_cache, member_mris
-                        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                         """,
-                        (channel, cid, name, is_group, unread, last_time, last_ts, version, now_iso, sources, last_seen_in_cache, members_json),
+                        (channel, cid, name, is_group, is_official, unread, last_time, last_ts, version, now_iso, sources, last_seen_in_cache, members_json),
                     )
                     ingested += 1
                 else:
@@ -622,6 +659,7 @@ class Archive:
                             UPDATE conversations SET
                                 name = ?,
                                 is_group = ?,
+                                is_official = ?,
                                 unread = ?,
                                 last_message_time = ?,
                                 last_message_timestamp = ?,
@@ -632,7 +670,7 @@ class Archive:
                                 member_mris = COALESCE(?, member_mris)
                             WHERE channel = ? AND id = ?
                             """,
-                            (name, is_group, unread, last_time, last_ts, version, now_iso, sources, cached_seen, members_json, channel, cid),
+                            (name, is_group, is_official, unread, last_time, last_ts, version, now_iso, sources, cached_seen, members_json, channel, cid),
                         )
                         ingested += 1
                     else:
@@ -665,13 +703,30 @@ class Archive:
         self,
         channel: str | None = None,
         limit: int | None = None,
+        *,
+        exclude_official: bool = False,
+        include_official_ids: Collection[str] | None = None,
+        omit_conversations: Collection[str] = (),
     ) -> list[dict[str, Any]]:
         """List conversations ordered by last message time."""
         query = "SELECT id, name, is_group, unread, last_message_time, last_message_timestamp, last_seen_in_cache FROM conversations"
+        conditions: list[str] = []
         params: list[Any] = []
         if channel:
-            query += " WHERE channel = ?"
+            conditions.append("channel = ?")
             params.append(channel)
+        official_sql, official_params = _official_filter_sql(
+            "conversations",
+            "id",
+            exclude_official=exclude_official,
+            include_official_ids=include_official_ids,
+        )
+        if official_sql:
+            conditions.append(official_sql)
+            params.extend(official_params)
+        query += " WHERE " + " AND ".join(conditions or ["1"])
+        query += _omit_conversations_sql("id", omit_conversations)
+        params.extend(omit_conversations)
 
         query += " ORDER BY last_message_timestamp DESC, id ASC"
         if limit is not None and limit > 0:
@@ -755,7 +810,7 @@ class Archive:
             }
             content_cols = (
                 "time", "timestamp", "sender_id", "sender", "is_self", "type", "text",
-                "version", "deleted", "edited", "files", "attachments", "quoted",
+                "version", "deleted", "edited", "files", "attachments", "quoted", "thread_id",
             )
             for s in src_msgs:
                 d = dst.get(s["id"])
@@ -1049,12 +1104,14 @@ class Archive:
             attachments_json = json.dumps(m.get("attachments") or [], ensure_ascii=False)
             quoted_val = m.get("quoted")
             quoted_json = json.dumps(quoted_val, ensure_ascii=False) if quoted_val else None
+            thread_id_val = m.get("thread_id")
+            thread_id = str(thread_id_val) if thread_id_val is not None and str(thread_id_val) != "" else None
             already_seen = int(seen_this_import is not None and (cid, mid) in seen_this_import)
 
             row = (
                 channel, cid, mid, time_str, ts, sender_id, sender,
                 is_self, msg_type, text, version, deleted, edited,
-                files_json, quoted_json, source, already_seen, attachments_json,
+                files_json, quoted_json, source, already_seen, attachments_json, thread_id,
             )
             stage_rows.append(row)
 
@@ -1064,7 +1121,11 @@ class Archive:
             if first is not row and version > first[10]:
                 batch_seen[key] = row
             elif first is not row and first[10] == version and key not in batch_conflicts:
-                differs = any(first[i] != row[i] for i in (8, 9, 11, 12, 13)) or (first[14] or "") != (row[14] or "")
+                differs = (
+                    any(first[i] != row[i] for i in (8, 9, 11, 12, 13))
+                    or (first[14] or "") != (row[14] or "")
+                    or (first[18] or "") != (row[18] or "")
+                )
                 if differs:
                     batch_conflicts.add(key)
                     if failures is not None:
@@ -1098,6 +1159,7 @@ class Archive:
                     source TEXT,
                     seen_this_import INTEGER,
                     attachments TEXT,
+                    thread_id TEXT,
                     PRIMARY KEY (channel, conversation_id, id)
                 )
             """)
@@ -1106,10 +1168,10 @@ class Archive:
             conn.executemany(f"""
                 INSERT INTO _stage_messages (
                     channel, conversation_id, id, time, timestamp, sender_id, sender,
-                    is_self, type, text, version, deleted, edited, files, quoted, source, seen_this_import, attachments
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    is_self, type, text, version, deleted, edited, files, quoted, source, seen_this_import, attachments, thread_id
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 ON CONFLICT (channel, conversation_id, id) DO UPDATE SET
-                    {", ".join(f"{col} = CASE WHEN excluded.version > _stage_messages.version THEN excluded.{col} ELSE _stage_messages.{col} END" for col in ("time", "timestamp", "sender_id", "sender", "is_self", "type", "text", "version", "deleted", "edited", "files", "quoted", "source"))},
+                    {", ".join(f"{col} = CASE WHEN excluded.version > _stage_messages.version THEN excluded.{col} ELSE _stage_messages.{col} END" for col in ("time", "timestamp", "sender_id", "sender", "is_self", "type", "text", "version", "deleted", "edited", "files", "quoted", "source", "thread_id"))},
                     attachments = CASE
                         WHEN excluded.version > _stage_messages.version THEN excluded.attachments
                         WHEN excluded.files = _stage_messages.files THEN {_merge_attachments_sql("_stage_messages.attachments", "excluded.attachments")}
@@ -1145,6 +1207,7 @@ class Archive:
                     OR s.type != m.type
                     OR COALESCE(s.files, '') != COALESCE(m.files, '')
                     OR COALESCE(s.quoted, '') != COALESCE(m.quoted, '')
+                    OR COALESCE(s.thread_id, '') != COALESCE(m.thread_id, '')
                 )
             """).fetchall()
             for crow in conflict_rows:
@@ -1160,12 +1223,12 @@ class Archive:
             conn.execute("""
                 INSERT INTO messages (
                     channel, conversation_id, id, time, timestamp, sender_id, sender,
-                    is_self, type, text, version, deleted, edited, files, attachments, quoted,
+                    is_self, type, text, version, deleted, edited, files, attachments, quoted, thread_id,
                     sources, first_seen, last_seen
                 )
                 SELECT
                     s.channel, s.conversation_id, s.id, s.time, s.timestamp, s.sender_id, s.sender,
-                    s.is_self, s.type, s.text, s.version, s.deleted, s.edited, s.files, s.attachments, s.quoted,
+                    s.is_self, s.type, s.text, s.version, s.deleted, s.edited, s.files, s.attachments, s.quoted, s.thread_id,
                     json_array(s.source), ?, ?
                 FROM _stage_messages s
                 LEFT JOIN messages m ON m.channel = s.channel AND m.conversation_id = s.conversation_id AND m.id = s.id
@@ -1195,6 +1258,7 @@ class Archive:
                         ELSE m.attachments
                     END,
                     quoted = s.quoted,
+                    thread_id = s.thread_id,
                     sources = CASE 
                         WHEN instr(m.sources, '"' || s.source || '"') > 0 THEN m.sources 
                         ELSE json_insert(m.sources, '$[#]', s.source) 
@@ -1234,11 +1298,11 @@ class Archive:
                 conn.execute("""
                     INSERT INTO cache_messages (
                         channel, conversation_id, id, time, timestamp, sender_id, sender,
-                        is_self, type, text, version, deleted, edited, files, attachments, quoted, last_seen
+                        is_self, type, text, version, deleted, edited, files, attachments, quoted, thread_id, last_seen
                     )
                     SELECT
                         s.channel, s.conversation_id, s.id, s.time, s.timestamp, s.sender_id, s.sender,
-                        s.is_self, s.type, s.text, s.version, s.deleted, s.edited, s.files, s.attachments, s.quoted, ?
+                        s.is_self, s.type, s.text, s.version, s.deleted, s.edited, s.files, s.attachments, s.quoted, s.thread_id, ?
                     FROM _stage_messages s
                     LEFT JOIN cache_messages c ON c.channel = s.channel AND c.conversation_id = s.conversation_id AND c.id = s.id
                     WHERE c.id IS NULL
@@ -1264,6 +1328,7 @@ class Archive:
                             ELSE c.attachments
                         END,
                         quoted = s.quoted,
+                        thread_id = s.thread_id,
                         last_seen = ?
                     FROM _stage_messages s
                     WHERE c.channel = s.channel AND c.conversation_id = s.conversation_id AND c.id = s.id
@@ -1330,7 +1395,7 @@ class Archive:
         table = "cache_messages" if source == "cache" else "messages"
         has_sources = table == "messages"
 
-        select_cols = "id, conversation_id, time, timestamp, sender_id, sender, is_self, type, text, version, deleted, edited, files, attachments, quoted"
+        select_cols = "id, conversation_id, time, timestamp, sender_id, sender, is_self, type, text, version, deleted, edited, files, attachments, quoted, thread_id"
         if has_sources:
             select_cols += ", sources"
 
@@ -1375,7 +1440,7 @@ class Archive:
         """Query message ids of the given channel, keeping each conversation's candidates."""
         with closing(self._connect()) as conn:
             rows = conn.execute(
-                "SELECT id, conversation_id, time, timestamp, sender_id, sender, is_self, type, text, version, deleted, edited, files, attachments, quoted, sources FROM messages WHERE channel = ? AND id = ?",
+                "SELECT id, conversation_id, time, timestamp, sender_id, sender, is_self, type, text, version, deleted, edited, files, attachments, quoted, thread_id, sources FROM messages WHERE channel = ? AND id = ?",
                 (channel, message_id),
             )
             return [_row_to_message(row) for row in rows]
@@ -1390,7 +1455,7 @@ class Archive:
         with closing(self._connect()) as conn:
             r = conn.execute("""
                 SELECT id, conversation_id, time, timestamp, sender_id, sender, is_self,
-                       type, text, version, deleted, edited, files, attachments, quoted
+                       type, text, version, deleted, edited, files, attachments, quoted, thread_id
                 FROM cache_messages
                 WHERE channel = ? AND conversation_id = ? AND id = ?
             """, (channel, conversation_id, message_id)).fetchone()
@@ -1406,6 +1471,10 @@ class Archive:
         limit: int | None = 20,
         start: str | float | None = None,
         end: str | float | None = None,
+        *,
+        exclude_official: bool = False,
+        include_official_ids: Collection[str] | None = None,
+        omit_conversations: Collection[str] = (),
     ) -> tuple[list[dict[str, Any]], bool]:
         """Search messages by one or more keywords (OR semantics across readable text, link targets, attachment file names and quoted content).
 
@@ -1433,7 +1502,7 @@ class Archive:
 
         query = f"""
             SELECT m.id, m.conversation_id, m.time, m.timestamp, m.sender_id, m.sender,
-                   m.is_self, m.type, m.text, m.version, m.deleted, m.edited, m.files, m.attachments, m.quoted, m.sources,
+                   m.is_self, m.type, m.text, m.version, m.deleted, m.edited, m.files, m.attachments, m.quoted, m.thread_id, m.sources,
                    c.name AS conversation_name, c.is_group AS conversation_is_group
             FROM messages m
             LEFT JOIN conversations c
@@ -1446,6 +1515,19 @@ class Archive:
         if conversation_id:
             query += " AND m.conversation_id = ?"
             params.append(conversation_id)
+
+        official_sql, official_params = _official_filter_sql(
+            "c",
+            "m.conversation_id",
+            exclude_official=exclude_official,
+            include_official_ids=include_official_ids,
+        )
+        if official_sql:
+            query += f" AND {official_sql}"
+            params.extend(official_params)
+
+        query += _omit_conversations_sql("m.conversation_id", omit_conversations)
+        params.extend(omit_conversations)
 
         start_ts = parse_time_bound(start, is_end=False)
         end_ts = parse_time_bound(end, is_end=True)
@@ -1514,54 +1596,91 @@ class Archive:
         since: str | float,
         limit: int = 100,
         exclude_conversations: Collection[str] | None = None,
+        *,
+        exclude_official: bool = False,
+        include_official_ids: Collection[str] | None = None,
+        omit_conversations: Collection[str] = (),
+        incremental: bool = False,
     ) -> tuple[list[dict[str, Any]], bool, int]:
-        """Query all messages (across all conversations) after a given time (boundary second included).
+        """Query all messages across conversations after a given time.
 
         Determined by original send time; excludes any conversation in `exclude_conversations`
         before applying `limit`. Returns (messages oldest to newest, truncated: bool, excluded_messages: int).
+        Incremental pages exclude the cursor timestamp and keep the oldest unread rows, including
+        all rows tied at the page's last timestamp so the next page can use that timestamp.
         """
         since_ts = parse_time_bound(since, is_end=False)
         if since_ts is None:
             raise ValueError(f"Invalid time format: '{since}'")
+        if incremental:
+            # Older archives use zero for unknown send times; those rows cannot serve as cursors.
+            since_ts = max(0.0, since_ts)
 
         excluded_ids = sorted({cid for cid in (exclude_conversations or ()) if cid})
         # Fetch one extra row to determine truncation
         fetch_limit = limit + 1 if limit > 0 else 101
 
-        exclude_clause = ""
-        query_params: tuple[Any, ...] = (channel, since_ts)
+        official_sql, official_params = _official_filter_sql(
+            "c",
+            "m.conversation_id",
+            exclude_official=exclude_official,
+            include_official_ids=include_official_ids,
+        )
+        official_join = (
+            " LEFT JOIN conversations c ON c.channel = m.channel AND c.id = m.conversation_id"
+            if official_sql
+            else ""
+        )
+        official_clause = f" AND {official_sql}" if official_sql else ""
+
+        comparison = ">" if incremental else ">="
+        scope = f"m.channel = ? AND m.timestamp {comparison} ?{official_clause}"
+        scope += _omit_conversations_sql("m.conversation_id", omit_conversations)
+        query_params = [channel, since_ts, *official_params, *omit_conversations]
         with closing(self._connect()) as conn:
+            if incremental:
+                conn.execute("BEGIN")
             if excluded_ids:
                 placeholders = ", ".join("?" for _ in excluded_ids)
                 excluded_count = conn.execute(
                     f"""
                     SELECT COUNT(*)
-                    FROM messages
-                    WHERE channel = ? AND timestamp >= ? AND conversation_id IN ({placeholders})
+                    FROM messages m{official_join}
+                    WHERE {scope} AND m.conversation_id IN ({placeholders})
                     """,
-                    (channel, since_ts, *excluded_ids),
+                    (*query_params, *excluded_ids),
                 ).fetchone()[0]
-                exclude_clause = f" AND conversation_id NOT IN ({placeholders})"
-                query_params = (channel, since_ts, *excluded_ids)
+                scope += _omit_conversations_sql("m.conversation_id", excluded_ids)
+                query_params.extend(excluded_ids)
             else:
                 excluded_count = 0
 
+            select = f"""
+                SELECT m.id, m.conversation_id, m.time, m.timestamp, m.sender_id, m.sender,
+                       m.is_self, m.type, m.text, m.version, m.deleted, m.edited, m.files, m.attachments, m.quoted, m.thread_id, m.sources
+                FROM messages m{official_join}
+                WHERE {scope}
+            """
+            order = "ASC" if incremental else "DESC"
+            tie_break = ", m.conversation_id" if incremental else ""
             rows = conn.execute(
-                f"""
-                SELECT id, conversation_id, time, timestamp, sender_id, sender,
-                       is_self, type, text, version, deleted, edited, files, attachments, quoted, sources
-                FROM messages
-                WHERE channel = ? AND timestamp >= ?{exclude_clause}
-                ORDER BY timestamp DESC, id DESC
-                LIMIT ?
-                """,
-                (*query_params, fetch_limit),
+                f"{select} ORDER BY m.timestamp {order}, m.id {order}{tie_break} LIMIT ?", (*query_params, fetch_limit)
             ).fetchall()
+            truncated = len(rows) > limit
+            if truncated and incremental and limit > 0 and rows[limit - 1]["timestamp"] == rows[limit]["timestamp"]:
+                boundary = rows[limit]["timestamp"]
+                rows = [row for row in rows if row["timestamp"] < boundary] + conn.execute(
+                    f"{select} AND m.timestamp = ? ORDER BY m.id, m.conversation_id",
+                    (*query_params, boundary),
+                ).fetchall()
+                truncated = conn.execute(
+                    f"SELECT 1 FROM messages m{official_join} WHERE {scope} AND m.timestamp > ? LIMIT 1",
+                    (*query_params, boundary),
+                ).fetchone() is not None
+            elif truncated:
+                rows = rows[:limit]
 
-        truncated = len(rows) > limit
-        if truncated:
-            rows = rows[:limit]
-
+        if not incremental:
+            rows.reverse()
         results = [_row_to_message(r, has_sources=True) for r in rows]
-        results.reverse()
         return results, truncated, excluded_count

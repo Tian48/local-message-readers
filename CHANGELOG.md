@@ -4,6 +4,11 @@ Each release's notes on GitHub are this file's section for that version. `script
 
 ## [Unreleased]
 
+## [0.4.0] - 2026-12-02
+
+- **LINE reader (`line-reader`)**: added `conversations`, `messages`, `search`, and `recent` over LINE Desktop 26.6's encrypted local `.edb` database into the shared cumulative archive (`channel="line"`, `source="local"`), with per-run temp snapshot cleanup, DPAPI-encrypted key caching and single-rescan fallback, OpenChat sub-talks as conversations and OpenChat thread replies attached to their parent room with `thread_id`, official-account filtering (`line_include_official_conversations` allow list), `recent` exclusion (`line_exclude_conversations`, `excluded_messages`), and `[smoke] line` real-data smoke test (#25, #28, #29, #30, #31, #32, #33, #34).
+- **Shared refresh & throttle module (`readers/refresh.py`)**: extracted channel-agnostic refresh throttling (`refresh_min_interval_seconds`, `--refresh`, `--no-refresh`, pessimistic Rule A2 token bookkeeping per `(channel, profile)`) out of `readers/teams/cli.py` so Teams and LINE share one refresh contract (#27, #33).
+
 ## [0.3.0] - 2026-11-26
 
 - **WeChat: `wechat-reader download` exports locally cached files, videos and images** with `wechat-reader download <message-id> --conversation <conversation> --to <dir> --time <time>`. It resolves media through `hardlink.db` and copies it out without writing anything in the WeChat folder. Each item gets an explicit `status` (`resolved`, `not_found`, `ambiguous`, `encrypted_unsupported`, `unsupported`) and a `reason`. Encrypted WeChat 4.x `.dat` images report `encrypted_unsupported`, and no bytes are written for them. Pass the message's `time` as `--time`: one conversation spans several message databases whose `local_id` values collide, and without `--time` a colliding id returns `alternatives` instead of guessing. Existing files in `--to` are never overwritten (#15).
