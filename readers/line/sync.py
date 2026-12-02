@@ -26,11 +26,11 @@ def ingest_line(archive: Archive, db_path: Path) -> RefreshOutcome:
     cache_path = get_line_key_cache_path(archive.db_path)
     with open_line_snapshot(db_path, cache_path=cache_path) as conn:
         conversations = read_conversations(conn)
-        messages = read_messages(conn)
+        messages, msg_failures = read_messages(conn)
     archive.ingest_conversations(CHANNEL, conversations, source="local")
     archive.ingest_messages(CHANNEL, messages, source="local")
-    archive.record_sync(channel=CHANNEL, source="cache", status="ok")
-    return RefreshOutcome(success=True)
+    archive.record_sync(channel=CHANNEL, source="cache", status="partial" if msg_failures else "ok")
+    return RefreshOutcome(success=True, failures=msg_failures)
 
 
 def refresh_line(
@@ -39,11 +39,12 @@ def refresh_line(
     db_path: str | Path | None = None,
     force_refresh: bool = False,
     no_refresh: bool = False,
-    now: Callable[[], datetime] = _now,
+    now: Callable[[], datetime] | None = None,
 ) -> tuple[dict[str, Any], list[str]]:
     """Maybe refresh the LINE archive from the local LINE database, returning (refresh_outcome, failures)."""
     resolved_db_path = None if no_refresh else resolve_line_db_path(db_path)
     key = "" if resolved_db_path is None else profile_key(resolved_db_path)
+    clock = _now if now is None else now
 
     def _do_refresh() -> RefreshOutcome:
         assert resolved_db_path is not None
@@ -56,6 +57,6 @@ def refresh_line(
         refresh_fn=_do_refresh,
         force_refresh=force_refresh,
         no_refresh=no_refresh,
-        now=now,
+        now=clock,
         channel_label=CHANNEL_LABEL,
     )

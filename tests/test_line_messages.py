@@ -282,3 +282,65 @@ def test_limit_truncated_unknown_and_ambiguous_name_resolution(tmp_path, monkeyp
     assert line_main(["--settings", str(settings_file), "messages", "No Such Conversation"]) == 1
     unknown_err = json.loads(capsys.readouterr().out)
     assert "Conversation not found" in unknown_err["error"]
+
+
+def test_malformed_metadata_records_failure_and_skips_clean_refresh_token(tmp_path, monkeypatch, capsys):
+    from readers.archive import Archive
+
+    db_file = tmp_path / "line_fictional.edb"
+    _create_line_messages_db(db_file)
+    conn = _open_encrypted_rw(db_file)
+    try:
+        conn.execute(
+            "INSERT INTO _message VALUES (?, ?, ?, ?, ?, ?, ?)",
+            ("msg_bob_bad_json", "u_bob_fictional", "u_bob_fictional", 1761297060000, None, 14, "{broken"),
+        )
+        conn.execute(
+            "INSERT INTO _message VALUES (?, ?, ?, ?, ?, ?, ?)",
+            ("msg_bob_non_obj", "u_bob_fictional", "u_bob_fictional", 1761297070000, None, 14, "[1, 2]"),
+        )
+    finally:
+        conn.close()
+
+    archive_path = tmp_path / "archive.db"
+    settings_file = write_settings(tmp_path, archive_path=archive_path, line_db_path=db_file)
+    monkeypatch.setattr(key_extractor, "extract_key", lambda *_args, **_kwargs: TEST_PASSPHRASE)
+
+    code = line_main(["--settings", str(settings_file), "messages", "u_bob_fictional"])
+    assert code == 0
+    payload = json.loads(capsys.readouterr().out)
+    assert len(payload["failures"]) == 2
+    assert any("msg_bob_bad_json" in f for f in payload["failures"])
+    assert any("msg_bob_non_obj" in f for f in payload["failures"])
+    msg_ids = {m["id"] for m in payload["messages"]}
+    assert "msg_bob_bad_json" not in msg_ids
+    assert "msg_bob_non_obj" not in msg_ids
+    # Rule A2: refresh with failures must not leave a clean-refresh token
+    assert Archive(archive_path).get_clean_refresh("line") is None
+
+
+def test_subsecond_timestamp_preserves_milliseconds_for_end_round_trip(tmp_path, monkeypatch, capsys):
+    db_file = tmp_path / "line_fictional.edb"
+    _create_line_messages_db(db_file)
+    conn = _open_encrypted_rw(db_file)
+    try:
+        conn.execute(
+            "INSERT INTO _message VALUES (?, ?, ?, ?, ?, ?, ?)",
+            ("msg_alice_ms", "u_alice_2", "u_alice_2", 1761297000123, "Subsecond Alice", 0, None),
+        )
+    finally:
+        conn.close()
+
+    settings_file = write_settings(tmp_path, archive_path=tmp_path / "archive.db", line_db_path=db_file)
+    monkeypatch.setattr(key_extractor, "extract_key", lambda *_args, **_kwargs: TEST_PASSPHRASE)
+
+    assert line_main(["--settings", str(settings_file), "messages", "u_alice_2"]) == 0
+    msgs = json.loads(capsys.readouterr().out)["messages"]
+    ms_msg = next(m for m in msgs if m["id"] == "msg_alice_ms")
+    assert ms_msg["timestamp"] == 1761297000.123
+    assert ".123" in ms_msg["time"]
+
+    # Passing the exact emitted `time` back as --end must still include the message
+    assert line_main(["--settings", str(settings_file), "--no-refresh", "messages", "u_alice_2", "--end", ms_msg["time"]]) == 0
+    bounded = json.loads(capsys.readouterr().out)["messages"]
+    assert [m["id"] for m in bounded] == ["msg_alice_ms"]

@@ -389,3 +389,51 @@ def test_line_recent_exclude_and_other_commands_ignore_exclude(
     )
     assert code_s == 0
     assert [m["id"] for m in out_s["messages"]] == ["msg_old_excluded", "msg_ex_1", "msg_ex_2", "msg_ex_3"]
+
+
+def test_recent_subsecond_round_trip_excludes_earlier_same_second_message(tmp_path, monkeypatch, capsys):
+    db_file = tmp_path / "line_ms.edb"
+    _create_line_db(db_file)
+    conn = _open_encrypted_rw(db_file)
+    try:
+        conn.execute(
+            "INSERT INTO _message VALUES (?, ?, ?, ?, ?, ?, ?)",
+            ("msg_ms_1", "u_alice_fictional", "u_alice_fictional", 1761297000123, "First ms", 0, None),
+        )
+        conn.execute(
+            "INSERT INTO _message VALUES (?, ?, ?, ?, ?, ?, ?)",
+            ("msg_ms_2", "u_alice_fictional", "u_alice_fictional", 1761297000456, "Second ms", 0, None),
+        )
+        conn.execute(
+            "INSERT INTO _message VALUES (?, ?, ?, ?, ?, ?, ?)",
+            ("msg_ms_3", "u_alice_fictional", "u_alice_fictional", 1761297000789, "Third ms", 0, None),
+        )
+    finally:
+        conn.close()
+
+    arc_file = tmp_path / "archive.db"
+    code1, out1 = _run_line(
+        tmp_path, monkeypatch, capsys, db_file, arc_file, "messages", "u_alice_fictional"
+    )
+    assert code1 == 0
+    by_id = {m["id"]: m for m in out1["messages"]}
+    assert ".123" in by_id["msg_ms_1"]["time"]
+    assert ".456" in by_id["msg_ms_2"]["time"]
+    assert ".789" in by_id["msg_ms_3"]["time"]
+
+    # Round-tripping msg_ms_2's `time` into `recent --since` must NOT include msg_ms_1 (same second, earlier ms)
+    code2, out2 = _run_line(
+        tmp_path,
+        monkeypatch,
+        capsys,
+        db_file,
+        arc_file,
+        "recent",
+        "--since",
+        by_id["msg_ms_2"]["time"],
+        "--no-refresh",
+    )
+    assert code2 == 0
+    ids = [m["id"] for m in out2["messages"]]
+    assert "msg_ms_1" not in ids
+    assert ids[:2] == ["msg_ms_2", "msg_ms_3"]

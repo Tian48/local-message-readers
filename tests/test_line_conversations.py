@@ -81,7 +81,7 @@ def _create_encrypted_line_db(path: Path, passphrase: str = TEST_PASSPHRASE, *, 
         conn.execute("""
             INSERT INTO _contact VALUES
                 ('u_alice_fictional', 'Alice Fictional', NULL, 0, 0),
-                ('u_official_fictional', 'Fictional Bank Bot', NULL, 1, 0);
+                ('u_official_fictional', 'Fictional Bank Bot', NULL, 2, 0);
         """)
         conn.execute("INSERT INTO _groupChat VALUES ('c_group_fictional', 'Fictional Team');")
         conn.execute("INSERT INTO _room VALUES ('r_room_fictional');")

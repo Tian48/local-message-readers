@@ -132,7 +132,7 @@ def _ts_ms_to_iso_and_sec(ts_ms: int | float | None) -> tuple[str, float]:
     if ts_ms is None or ts_ms <= 0:
         return "", 0.0
     ts_sec = float(ts_ms) / 1000.0
-    iso = datetime.fromtimestamp(ts_sec).astimezone().isoformat(timespec="seconds")
+    iso = datetime.fromtimestamp(ts_sec).astimezone().isoformat(timespec="milliseconds")
     return iso, ts_sec
 
 
@@ -168,7 +168,7 @@ def read_conversations(conn: Any) -> list[dict[str, Any]]:
             f"SELECT _mid, _displayName, _displayNameOverridden, {user_type_expr} FROM _contact",
         ):
             display_name = r["_displayNameOverridden"] or r["_displayName"]
-            is_official = bool(r["_userType"])
+            is_official = r["_userType"] == 2
             contacts[r["_mid"]] = (display_name, is_official)
 
     conversations: list[dict[str, Any]] = []

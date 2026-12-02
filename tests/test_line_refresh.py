@@ -111,6 +111,14 @@ def test_query_after_interval_refreshes(
     arc_path, _db_file, settings = _seed_line_archive(tmp_path, 120, t0)
     monkeypatch.setattr(key_extractor, "extract_key", lambda *_args, **_kwargs: TEST_PASSPHRASE)
 
+    with (
+        patch("readers.line.sync.open_line_snapshot", side_effect=AssertionError("should be throttled at 119s")),
+        patch("readers.line.sync._now", return_value=t0 + timedelta(seconds=119)),
+    ):
+        code_skip, out_skip = _run_line("conversations", settings_file=settings, archive_path=arc_path, capsys=capsys)
+    assert code_skip == 0
+    assert out_skip["refresh"]["status"] == "skipped"
+
     with patch("readers.line.sync._now", return_value=t0 + timedelta(seconds=120)):
         code, out = _run_line("conversations", settings_file=settings, archive_path=arc_path, capsys=capsys)
 
@@ -129,6 +137,16 @@ def test_refresh_flag_forces_refresh_within_interval(
     t0 = datetime(2026, 11, 20, 9, 0, 0, tzinfo=TZ)
     arc_path, _db_file, settings = _seed_line_archive(tmp_path, 120, t0)
     monkeypatch.setattr(key_extractor, "extract_key", lambda *_args, **_kwargs: TEST_PASSPHRASE)
+
+    # Confirm the same timestamp without --refresh is genuinely throttled
+    with (
+        patch("readers.line.sync.open_line_snapshot", side_effect=AssertionError("should be throttled without --refresh")),
+        patch("readers.line.sync._now", return_value=t0 + timedelta(seconds=10)),
+    ):
+        code_skip, out_skip = _run_line("conversations", settings_file=settings, archive_path=arc_path, capsys=capsys)
+    assert code_skip == 0
+    assert out_skip["refresh"]["status"] == "skipped"
+    assert "within 120s interval" in out_skip["refresh"]["reason"]
 
     argv = ("--refresh", "conversations") if flag_position == "before" else ("conversations", "--refresh")
     with patch("readers.line.sync._now", return_value=t0 + timedelta(seconds=10)):

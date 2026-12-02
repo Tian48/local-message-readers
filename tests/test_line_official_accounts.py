@@ -58,13 +58,15 @@ def _create_official_accounts_db(path: Path, passphrase: str = TEST_PASSPHRASE) 
             INSERT INTO _contact VALUES
                 ('u_alice_fictional', 'Alice Fictional', NULL, 0, 0),
                 ('u_legacy_type_fictional', 'Bob Legacy Type', NULL, 0, 1),
-                ('u_bot_one_fictional', 'Fictional Bank Bot', NULL, 1, 0),
+                ('u_nonzero_nonofficial_fictional', 'Carol NonOfficial Type1', NULL, 1, 0),
+                ('u_bot_one_fictional', 'Fictional Bank Bot', NULL, 2, 0),
                 ('u_bot_two_fictional', 'Fictional Shop Bot', NULL, 2, 0);
         """)
         conn.execute("""
             INSERT INTO _chat VALUES
                 ('u_alice_fictional', 1761297240000, 0),
                 ('u_legacy_type_fictional', 1761297235000, 0),
+                ('u_nonzero_nonofficial_fictional', 1761297232000, 0),
                 ('u_bot_one_fictional', 1761297230000, 1),
                 ('u_bot_two_fictional', 1761297220000, 1);
         """)
@@ -72,6 +74,7 @@ def _create_official_accounts_db(path: Path, passphrase: str = TEST_PASSPHRASE) 
             INSERT INTO _message VALUES
                 ('msg_alice_1', 'u_alice_fictional', 'u_alice_fictional', 1761297240000, 'Promo from Alice', 0, NULL),
                 ('msg_bob_1', 'u_legacy_type_fictional', 'u_legacy_type_fictional', 1761297235000, 'Promo from Bob', 0, NULL),
+                ('msg_carol_1', 'u_nonzero_nonofficial_fictional', 'u_nonzero_nonofficial_fictional', 1761297232000, 'Promo from Carol', 0, NULL),
                 ('msg_bot1_1', 'u_bot_one_fictional', 'u_bot_one_fictional', 1761297230000, 'Promo from Bank Bot', 0, NULL),
                 ('msg_bot2_1', 'u_bot_two_fictional', 'u_bot_two_fictional', 1761297220000, 'Promo from Shop Bot', 0, NULL);
         """)
@@ -92,7 +95,8 @@ def test_detection_uses_user_type_not_outdated_contact_type(tmp_path):
     assert convs["u_alice_fictional"]["is_official"] is False
     # _type=1 with _userType=0 must NOT be treated as official
     assert convs["u_legacy_type_fictional"]["is_official"] is False
-    # _userType != 0 marks official/buddy accounts
+    # _userType=1 (non-zero, non-2) must NOT be treated as official; only _userType == 2 marks official accounts
+    assert convs["u_nonzero_nonofficial_fictional"]["is_official"] is False
     assert convs["u_bot_one_fictional"]["is_official"] is True
     assert convs["u_bot_two_fictional"]["is_official"] is True
 
@@ -111,6 +115,7 @@ def test_official_accounts_excluded_from_conversations_unless_allow_listed(tmp_p
     assert {c["id"] for c in payload["conversations"]} == {
         "u_alice_fictional",
         "u_legacy_type_fictional",
+        "u_nonzero_nonofficial_fictional",
     }
 
     # Official-account conversations and messages are still persisted in archive.db
@@ -127,12 +132,14 @@ def test_official_accounts_excluded_from_conversations_unless_allow_listed(tmp_p
     assert conv_rows == {
         "u_alice_fictional": 0,
         "u_legacy_type_fictional": 0,
+        "u_nonzero_nonofficial_fictional": 0,
         "u_bot_one_fictional": 1,
         "u_bot_two_fictional": 1,
     }
     assert msg_conv_ids == {
         "u_alice_fictional",
         "u_legacy_type_fictional",
+        "u_nonzero_nonofficial_fictional",
         "u_bot_one_fictional",
         "u_bot_two_fictional",
     }
@@ -150,6 +157,7 @@ def test_official_accounts_excluded_from_conversations_unless_allow_listed(tmp_p
     assert {c["id"] for c in payload_allowed["conversations"]} == {
         "u_alice_fictional",
         "u_legacy_type_fictional",
+        "u_nonzero_nonofficial_fictional",
         "u_bot_one_fictional",
     }
 
@@ -189,6 +197,7 @@ def test_archive_search_and_recent_support_official_account_filter(tmp_path, mon
     assert {m["conversation_id"] for m in hits} == {
         "u_alice_fictional",
         "u_legacy_type_fictional",
+        "u_nonzero_nonofficial_fictional",
     }
     hits_allowed, _ = archive.search_messages(
         "line",
@@ -199,6 +208,7 @@ def test_archive_search_and_recent_support_official_account_filter(tmp_path, mon
     assert {m["conversation_id"] for m in hits_allowed} == {
         "u_alice_fictional",
         "u_legacy_type_fictional",
+        "u_nonzero_nonofficial_fictional",
         "u_bot_two_fictional",
     }
 
@@ -207,6 +217,7 @@ def test_archive_search_and_recent_support_official_account_filter(tmp_path, mon
     assert {m["conversation_id"] for m in recent} == {
         "u_alice_fictional",
         "u_legacy_type_fictional",
+        "u_nonzero_nonofficial_fictional",
     }
     assert excluded == 0
 
@@ -219,6 +230,7 @@ def test_archive_search_and_recent_support_official_account_filter(tmp_path, mon
     assert {m["conversation_id"] for m in recent_allowed} == {
         "u_alice_fictional",
         "u_legacy_type_fictional",
+        "u_nonzero_nonofficial_fictional",
         "u_bot_one_fictional",
     }
     assert excluded_allowed == 0
@@ -230,5 +242,8 @@ def test_archive_search_and_recent_support_official_account_filter(tmp_path, mon
         exclude_conversations=["u_alice_fictional"],
         exclude_official=True,
     )
-    assert {m["conversation_id"] for m in recent_ex} == {"u_legacy_type_fictional"}
+    assert {m["conversation_id"] for m in recent_ex} == {
+        "u_legacy_type_fictional",
+        "u_nonzero_nonofficial_fictional",
+    }
     assert excluded_ex == 1

@@ -152,9 +152,9 @@ def _parser() -> argparse.ArgumentParser:
     return p
 
 
-def _open_and_refresh(args: argparse.Namespace) -> tuple[Archive, dict[str, Any]]:
+def _open_and_refresh(args: argparse.Namespace) -> tuple[Archive, dict[str, Any], list[str]]:
     archive = Archive(args.archive_path)
-    refresh_outcome, _refresh_failures = refresh_line(
+    refresh_outcome, refresh_failures = refresh_line(
         archive,
         db_path=args.db_path,
         force_refresh=getattr(args, "refresh", False),
@@ -164,14 +164,14 @@ def _open_and_refresh(args: argparse.Namespace) -> tuple[Archive, dict[str, Any]
         raise RuntimeError(
             f"LINE database source error: {refresh_outcome.get('error')} (no conversations in the archive)"
         )
-    return archive, refresh_outcome
+    return archive, refresh_outcome, refresh_failures
 
 
 def _run(args: argparse.Namespace) -> dict[str, Any]:
     if args.cmd == "conversations":
         if args.limit <= 0:
             raise ValueError("--limit must be positive")
-        archive, refresh_outcome = _open_and_refresh(args)
+        archive, refresh_outcome, refresh_failures = _open_and_refresh(args)
         include_official = get_setting("line_include_official_conversations") or []
         convs = archive.query_conversations(
             "line",
@@ -179,13 +179,13 @@ def _run(args: argparse.Namespace) -> dict[str, Any]:
             exclude_official=True,
             include_official_ids=include_official,
         )
-        return {"conversations": convs, "refresh": refresh_outcome}
+        return {"conversations": convs, "refresh": refresh_outcome, "failures": refresh_failures}
     if args.cmd == "messages":
         if args.limit <= 0:
             raise ValueError("--limit must be positive")
         if args.offset < 0:
             raise ValueError("--offset must not be negative")
-        archive, refresh_outcome = _open_and_refresh(args)
+        archive, refresh_outcome, refresh_failures = _open_and_refresh(args)
         conv, alternatives = resolve_conversation_with_alternatives(archive, args.conversation)
         msgs, truncated = archive.query_messages(
             channel="line",
@@ -204,6 +204,7 @@ def _run(args: argparse.Namespace) -> dict[str, Any]:
             "truncated": truncated,
             "messages": [_format_message(m) for m in msgs],
             "refresh": refresh_outcome,
+            "failures": refresh_failures,
         }
         if alternatives:
             out["alternatives"] = alternatives
@@ -214,7 +215,7 @@ def _run(args: argparse.Namespace) -> dict[str, Any]:
         if any(not kw.strip() for kw in args.keywords):
             raise ValueError("Search keyword must not be blank")
         keywords = list(dict.fromkeys(args.keywords))
-        archive, refresh_outcome = _open_and_refresh(args)
+        archive, refresh_outcome, refresh_failures = _open_and_refresh(args)
 
         conv_id = None
         alternatives: list[dict[str, Any]] = []
@@ -246,6 +247,7 @@ def _run(args: argparse.Namespace) -> dict[str, Any]:
             "truncated": truncated,
             "messages": out_messages,
             "refresh": refresh_outcome,
+            "failures": refresh_failures,
         }
         if len(keywords) == 1:
             out["keyword"] = keywords[0]
@@ -255,7 +257,7 @@ def _run(args: argparse.Namespace) -> dict[str, Any]:
     if args.cmd == "recent":
         if args.limit <= 0:
             raise ValueError("--limit must be positive")
-        archive, refresh_outcome = _open_and_refresh(args)
+        archive, refresh_outcome, refresh_failures = _open_and_refresh(args)
         excluded = get_setting("line_exclude_conversations") or []
         include_official = get_setting("line_include_official_conversations") or []
         msgs, truncated, excluded_messages = archive.query_recent_messages(
@@ -272,6 +274,7 @@ def _run(args: argparse.Namespace) -> dict[str, Any]:
             "excluded_messages": excluded_messages,
             "messages": [_format_message(m) for m in msgs],
             "refresh": refresh_outcome,
+            "failures": refresh_failures,
         }
     raise ValueError(f"Unsupported command: {args.cmd}")
 

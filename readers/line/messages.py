@@ -65,14 +65,16 @@ def _read_thread_parents(conn: Any, tables: set[str]) -> dict[str, str]:
     }
 
 
-def _parse_metadata(raw: str | None) -> dict[str, Any]:
+def _parse_metadata(raw: str | None) -> tuple[dict[str, Any], str | None]:
     if not raw:
-        return {}
+        return {}, None
     try:
         parsed = json.loads(raw)
-    except (json.JSONDecodeError, TypeError):
-        return {}
-    return parsed if isinstance(parsed, dict) else {}
+    except (json.JSONDecodeError, TypeError) as exc:
+        return {}, f"invalid JSON metadata ({exc})"
+    if not isinstance(parsed, dict):
+        return {}, f"expected JSON object metadata, got {type(parsed).__name__}"
+    return parsed, None
 
 
 def _normalize_content(
@@ -95,17 +97,18 @@ def _normalize_content(
     return msg_type, raw or f"[{msg_type}]", []
 
 
-def read_messages(conn: Any) -> list[dict[str, Any]]:
+def read_messages(conn: Any) -> tuple[list[dict[str, Any]], list[str]]:
     """Read and normalize LINE 26.6 messages, attaching OpenChat thread replies to their parent conversation."""
     tables = _existing_tables(conn)
     if "_message" not in tables:
-        return []
+        return [], []
 
     self_id = _read_self_id(conn, tables)
     sender_names = _load_sender_names(conn, tables)
     thread_parents = _read_thread_parents(conn, tables)
 
     messages: list[dict[str, Any]] = []
+    failures: list[str] = []
     for r in conn.execute(
         "SELECT _id, _chatId, _from, _createdTime, _text, _contentType, _contentMetadata "
         "FROM _message ORDER BY _createdTime ASC, _id ASC"
@@ -125,7 +128,12 @@ def read_messages(conn: Any) -> list[dict[str, Any]]:
 
         ct_raw = r["_contentType"]
         ct = int(ct_raw) if ct_raw is not None else 0
-        meta = _parse_metadata(r["_contentMetadata"])
+        meta, meta_err = _parse_metadata(r["_contentMetadata"])
+        if meta_err is not None:
+            failures.append(
+                f"LINE message {mid} in conversation {conversation_id}: {meta_err}"
+            )
+            continue
         msg_type, text, files = _normalize_content(ct, r["_text"], meta)
 
         time_iso, ts_sec = _ts_ms_to_iso_and_sec(r["_createdTime"])
@@ -149,4 +157,4 @@ def read_messages(conn: Any) -> list[dict[str, Any]]:
         if thread_id is not None:
             msg["thread_id"] = thread_id
         messages.append(msg)
-    return messages
+    return messages, failures
