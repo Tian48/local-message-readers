@@ -56,7 +56,7 @@ def _parser() -> argparse.ArgumentParser:
     p.add_argument("--db-path", default=None, help="LINE .edb database path (takes precedence over settings)")
 
     sub = p.add_subparsers(dest="cmd", required=True)
-    add_archive_query_subcommands(sub, parents=[sub_common])
+    add_archive_query_subcommands(sub, parents=[sub_common], incremental_recent=True)
     return p
 
 

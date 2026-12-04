@@ -38,8 +38,13 @@ def add_archive_query_subcommands(
     sub: argparse._SubParsersAction[argparse.ArgumentParser],
     *,
     parents: list[argparse.ArgumentParser],
+    incremental_recent: bool = False,
 ) -> None:
-    """Register the four standard Archive query subcommands (conversations, messages, search, recent)."""
+    """Register the four standard Archive query subcommands (conversations, messages, search, recent).
+
+    `incremental_recent` must match the value passed to `execute_archive_query`: it switches the `recent` help to the
+    incremental contract (`--since` exclusive, `--limit` is a page size that keeps ties at the boundary).
+    """
     c = sub.add_parser(
         "conversations",
         parents=parents,
@@ -89,10 +94,20 @@ def add_archive_query_subcommands(
         required=True,
         help=(
             f"The time you last read up to: {FORMATS_HELP}; "
-            "passing back the last message's `time` is immune to time zone changes. Inclusive"
+            "passing back the last message's `time` is immune to time zone changes. "
+            + ("Exclusive" if incremental_recent else "Inclusive")
         ),
     )
-    r.add_argument("--limit", type=int, default=100, help="Maximum number of results (default 100)")
+    r.add_argument(
+        "--limit",
+        type=int,
+        default=100,
+        help=(
+            "Page size (default 100); includes all messages tied at the page boundary"
+            if incremental_recent
+            else "Maximum number of results (default 100)"
+        ),
+    )
 
 
 def validate_pagination(limit: int, offset: int = 0) -> None:

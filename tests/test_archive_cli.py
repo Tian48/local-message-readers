@@ -364,3 +364,21 @@ def test_teams_blank_search_fails_before_refresh(
     assert set(out) == {"error"}
     assert "blank" in out["error"].lower()
     assert called is False
+
+
+@pytest.mark.parametrize(
+    ("argv_main", "since_word", "limit_word"),
+    [("line", "Exclusive", "tied at the page boundary"), ("teams", "Inclusive", "Maximum number of results")],
+)
+def test_recent_help_matches_each_readers_since_contract(
+    argv_main: str, since_word: str, limit_word: str, capsys: pytest.CaptureFixture[str]
+) -> None:
+    # LINE's recent is incremental (strictly after --since); Teams' recent includes --since
+    from readers.line.cli import main as line_main
+
+    entry = line_main if argv_main == "line" else teams_main
+    with pytest.raises(SystemExit):
+        entry(["recent", "--help"])
+    help_text = " ".join(capsys.readouterr().out.split())
+    assert since_word in help_text
+    assert limit_word in help_text
