@@ -572,9 +572,9 @@ class BackupConfig:
 
     archive_path: Path
     dest_dir: Path | None
+    wechat_root: Path
+    wechat_key: Path
     keep: int = DEFAULT_KEEP_COUNT
-    wechat_root: Path | None = None
-    wechat_key: Path | None = None
 
 
 @dataclass(frozen=True)
@@ -648,10 +648,6 @@ def execute_backup(config: BackupConfig, adapters: BackupAdapters) -> tuple[dict
         validate_password(password_val)
         seven_zip_path = adapters.find_7z()
 
-        profile = Path(os.environ.get("USERPROFILE") or os.path.expanduser("~"))
-        wechat_root = config.wechat_root if config.wechat_root is not None else profile / "Documents" / "xwechat_files"
-        wechat_key = config.wechat_key if config.wechat_key is not None else profile / ".wechat-cli" / "all_keys.json"
-
         # Step 3: Consistent copy into fresh temp dir
         # A temp folder that cannot be cleaned up (antivirus or index lock) must not invalidate a verified backup
         with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as temp_dir_str:
@@ -659,8 +655,8 @@ def execute_backup(config: BackupConfig, adapters: BackupAdapters) -> tuple[dict
             sources, wechat = _stage_backup_sources(
                 temp_dir,
                 config.archive_path,
-                wechat_root,
-                wechat_key,
+                config.wechat_root,
+                config.wechat_key,
                 collect_wechat_fn=adapters.collect_wechat,
             )
             # Step 4: Encrypt and verify
@@ -673,6 +669,7 @@ def execute_backup(config: BackupConfig, adapters: BackupAdapters) -> tuple[dict
                 _before_verify_hook=adapters.before_verify_hook,
             )
 
+        # The new backup is verified and renamed to its final name: from here on the backup counts as successful, and pruning afterwards must not overturn it
         backup_ok = True
         backup_path = str(final_archive)
     except Exception as exc:  # noqa: BLE001
@@ -732,13 +729,14 @@ def run_backup(
     resolved_archive_path = archive_path or get_default_archive_path()
     resolved_dest_dir = dest if dest is not None else get_path_setting("backup_dest")
     resolved_log_path = log_path or get_default_log_path()
+    home = Path.home()
 
     config = BackupConfig(
         archive_path=resolved_archive_path,
         dest_dir=resolved_dest_dir,
         keep=keep,
-        wechat_root=wechat_root,
-        wechat_key=wechat_key,
+        wechat_root=wechat_root if wechat_root is not None else home / "Documents" / "xwechat_files",
+        wechat_key=wechat_key if wechat_key is not None else home / ".wechat-cli" / "all_keys.json",
     )
     adapters = BackupAdapters(
         refresh=lambda arc: run_refresh(arc, refresh_command=refresh_command),

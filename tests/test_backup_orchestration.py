@@ -81,7 +81,7 @@ def test_execute_backup_in_process_success_and_partial_exit_codes(
         find_7z=lambda: Path("7z.exe"),
         collect_wechat=_ok_collect,
     )
-    cfg = backup.BackupConfig(archive_path=arc_path, dest_dir=dest_dir, keep=4)
+    cfg = backup.BackupConfig(archive_path=arc_path, dest_dir=dest_dir, wechat_root=tmp_path / "wx", wechat_key=tmp_path / "keys.json", keep=4)
     report, code = backup.execute_backup(cfg, adapters_ok)
 
     assert code == 0
@@ -96,7 +96,7 @@ def test_execute_backup_in_process_success_and_partial_exit_codes(
     # WeChat failure still produces a verified Teams backup with exit code 2
     dest_partial = tmp_path / "backups_partial"
     dest_partial.mkdir()
-    cfg_partial = backup.BackupConfig(archive_path=arc_path, dest_dir=dest_partial, keep=4)
+    cfg_partial = backup.BackupConfig(archive_path=arc_path, dest_dir=dest_partial, wechat_root=tmp_path / "wx", wechat_key=tmp_path / "keys.json", keep=4)
 
     def _fail_collect(_root: Path, _key: Path, _dst: Path) -> tuple[int, list[str]]:
         raise RuntimeError("wechat locked")
