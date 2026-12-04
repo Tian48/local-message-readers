@@ -13,8 +13,6 @@ from typing import Any
 import db_reader
 import key_extractor
 
-from readers.line.extract import format_line_time as format_line_time
-from readers.line.extract import read_line_data
 from readers.line.keycache import get_line_key_cache_path, load_cached_key, save_cached_key
 from readers.settings import get_path_setting
 
@@ -116,8 +114,3 @@ def open_line_snapshot(db_path: Path, cache_path: Path | None = None) -> Iterato
             raise RuntimeError(
                 f"LINE snapshot directory could not be deleted; delete it manually: {temp_dir}"
             )
-
-
-def read_conversations(conn: Any) -> list[dict[str, Any]]:
-    """Read and classify LINE 26.6 conversations from an open decrypted connection."""
-    return read_line_data(conn).conversations
