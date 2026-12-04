@@ -291,6 +291,6 @@ def open_export_session(
         user_id = resolve_self_id(raw_user_id)
         if not user_id:
             failures.append(
-                "Export is missing userId: cannot determine is_self; 1:1 conversations can only be merged by shared message id"
+                "Export is missing userId: cannot determine is_self; 1:1 conversations can only be matched by shared message id"
             )
         yield ExportSession(stream, archive, user_id, failures, overlap_counter)
