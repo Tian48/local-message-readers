@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import os
 import sqlite3
+import tempfile
 from contextlib import contextmanager
 from pathlib import Path
 
@@ -25,7 +26,11 @@ def test_wechat_cli_store_keeps_db_cache_globals_on_the_deleted_run_dir(tmp_path
     class _DummyApp:
         db_dir = str(tmp_path)
 
-    with WeChatCliStore.open(app_factory=_DummyApp, db_cache_cls=_DummyCache) as store:
+    with WeChatCliStore.open(
+        app_factory=_DummyApp,
+        db_cache_cls=_DummyCache,
+        mkdtemp_fn=lambda prefix: tempfile.mkdtemp(prefix=prefix, dir=tmp_path),
+    ) as store:
         assert store.db_dir == str(tmp_path)
         run_dir = _DummyCache.CACHE_DIR
         assert run_dir != "orig-cache"
@@ -48,7 +53,13 @@ def test_wechat_cli_store_raises_when_plaintext_dir_survives(
 
     monkeypatch.setattr("readers.wechat_store.shutil.rmtree", lambda *a, **k: None)
     with pytest.raises(PlaintextCleanupError):
-        with WeChatCliStore.open(app_factory=_DummyApp, db_cache_cls=_DummyCache):
+        # the run dir must live under tmp_path: rmtree is disabled here, so a dir in the real temp folder would leak and
+        # break the WeChat smoke test's no-leftovers check
+        with WeChatCliStore.open(
+            app_factory=_DummyApp,
+            db_cache_cls=_DummyCache,
+            mkdtemp_fn=lambda prefix: tempfile.mkdtemp(prefix=prefix, dir=tmp_path),
+        ):
             pass
 
 
