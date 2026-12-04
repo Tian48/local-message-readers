@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import json
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Any
 
@@ -30,6 +30,8 @@ class LineSnapshotData:
     messages: list[dict[str, Any]]
     failures: list[str]
     unavailable_conversations: set[str]
+    folders: dict[str, list[str]] = field(default_factory=dict)
+    folder_error: str | None = None
 
 
 def format_line_time(timestamp: float) -> str:
@@ -279,17 +281,89 @@ def _extract_conversations(
     return conversations
 
 
+_USER_FOLDER_MIN_ID = 101
+_FOLDER_METADATA_KEYS = frozenset({"revision", "lastAddedChatTabId"})
+
+
+def _extract_folders(conn: Any, tables: set[str]) -> tuple[dict[str, list[str]], str | None]:
+    """Read custom chat folders from _setting ('#chat.folder'). Returns (folders, error)."""
+    if "_setting" not in tables:
+        return {}, "LINE database is missing the _setting table"
+    cols = _table_columns(conn, "_setting")
+    if "_key" in cols and "_value" in cols:
+        key_col, val_col = "_key", "_value"
+    elif "key" in cols and "value" in cols:
+        key_col, val_col = "key", "value"
+    else:
+        return {}, "LINE _setting table has an unexpected schema"
+
+    row = next(
+        iter(conn.execute(f"SELECT {val_col} FROM _setting WHERE {key_col} = ? LIMIT 1", ("#chat.folder",))),
+        None,
+    )
+    if row is None:
+        return {}, "LINE _setting is missing the '#chat.folder' entry"
+
+    raw_outer = row[val_col]
+    if not isinstance(raw_outer, str):
+        return {}, "Malformed LINE '#chat.folder' value: expected JSON string"
+    try:
+        outer = json.loads(raw_outer)
+    except (json.JSONDecodeError, TypeError) as exc:
+        return {}, f"Malformed LINE '#chat.folder' outer JSON: {exc}"
+    if not isinstance(outer, dict) or not isinstance(outer.get("value"), str):
+        return {}, "Malformed LINE '#chat.folder' outer object: missing string 'value'"
+
+    try:
+        inner = json.loads(outer["value"])
+    except (json.JSONDecodeError, TypeError) as exc:
+        return {}, f"Malformed LINE '#chat.folder' inner JSON: {exc}"
+    if not isinstance(inner, dict):
+        return {}, "Malformed LINE '#chat.folder' inner value: expected JSON object"
+
+    folders: dict[str, list[str]] = {}
+    for entry_key, entry_val in inner.items():
+        if entry_key in _FOLDER_METADATA_KEYS:
+            continue
+        if not isinstance(entry_val, str):
+            return {}, f"Malformed LINE '#chat.folder' entry '{entry_key}': expected JSON string"
+        try:
+            entry = json.loads(entry_val)
+        except (json.JSONDecodeError, TypeError) as exc:
+            return {}, f"Malformed LINE '#chat.folder' entry '{entry_key}': {exc}"
+        if not isinstance(entry, dict):
+            return {}, f"Malformed LINE '#chat.folder' entry '{entry_key}': expected JSON object"
+        folder_id = entry.get("id")
+        name = entry.get("name")
+        chat_ids = entry.get("chatIdArr")
+        if (
+            isinstance(folder_id, bool)
+            or not isinstance(folder_id, int)
+            or not isinstance(name, str)
+            or not isinstance(chat_ids, list)
+            or not all(isinstance(cid, str) for cid in chat_ids)
+        ):
+            return {}, f"Malformed LINE '#chat.folder' entry '{entry_key}': invalid folder fields"
+        if folder_id < _USER_FOLDER_MIN_ID or not name:
+            continue
+        folders[name] = list(dict.fromkeys(chat_ids))
+    return folders, None
+
+
 def read_line_data(conn: Any) -> LineSnapshotData:
-    """Read and normalize LINE 26.6 conversations and messages in one consistent pass."""
+    """Read and normalize LINE 26.6 conversations, messages, and chat folders in one consistent pass."""
     tables = _existing_tables(conn)
     thread_parents = _read_thread_parents(conn, tables)
     contacts, sender_names = _load_contacts_and_senders(conn, tables)
     self_id = _read_self_id(conn, tables)
     messages, failures, unavailable = _extract_messages(conn, tables, self_id, sender_names, thread_parents)
     conversations = _extract_conversations(conn, tables, contacts, set(thread_parents))
+    folders, folder_error = _extract_folders(conn, tables)
     return LineSnapshotData(
         conversations=conversations,
         messages=messages,
         failures=failures,
         unavailable_conversations=unavailable,
+        folders=folders,
+        folder_error=folder_error,
     )

@@ -56,7 +56,7 @@ def _parser() -> argparse.ArgumentParser:
     p.add_argument("--db-path", default=None, help="LINE .edb database path (takes precedence over settings)")
 
     sub = p.add_subparsers(dest="cmd", required=True)
-    add_archive_query_subcommands(sub, parents=[sub_common], incremental_recent=True)
+    add_archive_query_subcommands(sub, parents=[sub_common], incremental_recent=True, include_folder_flag=True)
     return p
 
 
@@ -88,19 +88,37 @@ def _run(args: argparse.Namespace) -> dict[str, Any]:
 def _query(args: argparse.Namespace, archive: Archive, unavailable: set[str]) -> dict[str, Any]:
     include_official = get_setting("line_include_official_conversations") or ()
     excluded = get_setting("line_exclude_conversations") or ()
-    return execute_archive_query(
+    folder_name: str | None = getattr(args, "folder", None)
+    include_conversation_ids: list[str] | None = None
+    exclude_official = True
+    if folder_name is not None:
+        folders, folder_error = archive.get_channel_folders("line")
+        if folder_error is not None:
+            raise ValueError(folder_error)
+        if folder_name not in folders:
+            available = ", ".join(sorted(folders)) if folders else "none"
+            raise ValueError(f"LINE folder not found: '{folder_name}'. Available folders: {available}")
+        include_conversation_ids = folders[folder_name]
+        # Folder membership overrides the official-account exclusion rule.
+        exclude_official = False
+
+    out = execute_archive_query(
         args,
         archive,
         channel="line",
         resolve_conversation=lambda arg: (_resolve_conversation(archive, arg, unavailable), []),
         exclude_conversations=excluded,
-        exclude_official=True,
+        exclude_official=exclude_official,
         include_official_ids=include_official,
         omit_conversations=unavailable,
+        include_conversation_ids=include_conversation_ids,
         incremental_recent=True,
         format_time=format_line_time,
         include_thread_id=True,
     )
+    if folder_name is not None and include_conversation_ids is not None:
+        out["folder"] = {"name": folder_name, "conversations": len(include_conversation_ids)}
+    return out
 
 
 def main(argv: list[str] | None = None) -> int:

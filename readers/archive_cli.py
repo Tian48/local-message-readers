@@ -39,6 +39,7 @@ def add_archive_query_subcommands(
     *,
     parents: list[argparse.ArgumentParser],
     incremental_recent: bool = False,
+    include_folder_flag: bool = False,
 ) -> None:
     """Register the four standard Archive query subcommands (conversations, messages, search, recent).
 
@@ -51,6 +52,8 @@ def add_archive_query_subcommands(
         help="List conversations by last message time",
     )
     c.add_argument("--limit", type=int, default=20, help="Maximum number of results (default 20)")
+    if include_folder_flag:
+        c.add_argument("--folder", default=None, help="Limit output to Conversations in this custom chat folder")
 
     m = sub.add_parser(
         "messages",
@@ -83,6 +86,8 @@ def add_archive_query_subcommands(
     )
     s.add_argument("--start", default="", help=f"Start time: {FORMATS_HELP}")
     s.add_argument("--end", default="", help=f"End time: {FORMATS_HELP}")
+    if include_folder_flag:
+        s.add_argument("--folder", default=None, help="Limit output to Conversations in this custom chat folder")
 
     r = sub.add_parser(
         "recent",
@@ -108,6 +113,8 @@ def add_archive_query_subcommands(
             else "Maximum number of results (default 100)"
         ),
     )
+    if include_folder_flag:
+        r.add_argument("--folder", default=None, help="Limit output to Conversations in this custom chat folder")
 
 
 def validate_pagination(limit: int, offset: int = 0) -> None:
@@ -166,6 +173,7 @@ def execute_archive_query(
     exclude_official: bool = False,
     include_official_ids: Collection[str] | None = None,
     omit_conversations: Collection[str] = (),
+    include_conversation_ids: Collection[str] | None = None,
     incremental_recent: bool = False,
     format_time: Callable[[float], str] | None = None,
     include_thread_id: bool = False,
@@ -179,6 +187,7 @@ def execute_archive_query(
             exclude_official=exclude_official,
             include_official_ids=include_official_ids,
             omit_conversations=omit_conversations,
+            include_conversation_ids=include_conversation_ids,
         )
         return {"conversations": convs}
 
@@ -226,6 +235,7 @@ def execute_archive_query(
             exclude_official=exclude_official,
             include_official_ids=include_official_ids,
             omit_conversations=omit_conversations,
+            include_conversation_ids=include_conversation_ids,
         )
         out_messages = []
         for m in msgs:
@@ -257,6 +267,7 @@ def execute_archive_query(
             exclude_official=exclude_official,
             include_official_ids=include_official_ids,
             omit_conversations=omit_conversations,
+            include_conversation_ids=include_conversation_ids,
             incremental=incremental_recent,
         )
         return {

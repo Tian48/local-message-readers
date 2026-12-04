@@ -246,6 +246,16 @@ def _omit_conversations_sql(column: str, ids: Collection[str]) -> str:
     return f" AND {column} NOT IN ({placeholders})" if ids else ""
 
 
+def _include_conversations_sql(column: str, ids: Collection[str] | None) -> tuple[str, list[str]]:
+    if ids is None:
+        return "", []
+    unique = list(dict.fromkeys(ids))
+    if not unique:
+        return " AND 0", []
+    placeholders = ", ".join("?" for _ in unique)
+    return f" AND {column} IN ({placeholders})", unique
+
+
 def get_default_data_dir() -> Path:
     """Get the reader's user data directory; unaffected by archive path overrides."""
     base = os.environ.get("LOCALAPPDATA") or os.path.expanduser("~")
@@ -574,6 +584,21 @@ class Archive:
                     profile TEXT NOT NULL
                 )
             """)
+            conn.execute("""
+                CREATE TABLE IF NOT EXISTS channel_folders (
+                    channel TEXT NOT NULL,
+                    name TEXT NOT NULL,
+                    chat_ids TEXT NOT NULL,
+                    PRIMARY KEY (channel, name)
+                )
+            """)
+            conn.execute("""
+                CREATE TABLE IF NOT EXISTS channel_folder_state (
+                    channel TEXT PRIMARY KEY,
+                    status TEXT NOT NULL,
+                    error TEXT
+                )
+            """)
 
             # Migration: conversation member mri and aliases (for merging 1-to-1 conversations across sources)
             if "member_mris" not in conv_cols:
@@ -672,6 +697,48 @@ class Archive:
                 "SELECT clean_at, profile FROM refresh_token WHERE channel = ?", (channel,)
             ).fetchone()
             return (float(row[0]), str(row[1])) if row else None
+
+    def replace_channel_folders(
+        self,
+        channel: str,
+        folders: dict[str, list[str]],
+        *,
+        error: str | None = None,
+    ) -> None:
+        """Replace the stored folder map for a channel from the current snapshot."""
+        with closing(self._connect()) as conn, conn:
+            conn.execute("DELETE FROM channel_folders WHERE channel = ?", (channel,))
+            if error is not None:
+                conn.execute(
+                    "INSERT OR REPLACE INTO channel_folder_state (channel, status, error) VALUES (?, 'error', ?)",
+                    (channel, error),
+                )
+                return
+            conn.executemany(
+                "INSERT INTO channel_folders (channel, name, chat_ids) VALUES (?, ?, ?)",
+                [(channel, name, json.dumps(chat_ids, ensure_ascii=False)) for name, chat_ids in folders.items()],
+            )
+            conn.execute(
+                "INSERT OR REPLACE INTO channel_folder_state (channel, status, error) VALUES (?, 'ok', NULL)",
+                (channel,),
+            )
+
+    def get_channel_folders(self, channel: str) -> tuple[dict[str, list[str]], str | None]:
+        """Return (folders_by_name, error_or_none) for a channel."""
+        with closing(self._connect()) as conn:
+            state = conn.execute(
+                "SELECT status, error FROM channel_folder_state WHERE channel = ?",
+                (channel,),
+            ).fetchone()
+            if state is None:
+                return {}, f"{channel.upper()} folders have never been synced; run without --no-refresh first"
+            if state["status"] != "ok":
+                return {}, state["error"] or f"{channel.upper()} folders could not be read"
+            rows = conn.execute(
+                "SELECT name, chat_ids FROM channel_folders WHERE channel = ?",
+                (channel,),
+            ).fetchall()
+            return {row["name"]: list(json.loads(row["chat_ids"])) for row in rows}, None
 
     def ingest_conversations(
         self,
@@ -788,8 +855,11 @@ class Archive:
         exclude_official: bool = False,
         include_official_ids: Collection[str] | None = None,
         omit_conversations: Collection[str] = (),
+        include_conversation_ids: Collection[str] | None = None,
     ) -> list[dict[str, Any]]:
         """List conversations ordered by last message time."""
+        if include_conversation_ids is not None and not include_conversation_ids:
+            return []
         query = "SELECT id, name, is_group, unread, last_message_time, last_message_timestamp, last_seen_in_cache FROM conversations"
         conditions: list[str] = []
         params: list[Any] = []
@@ -806,6 +876,9 @@ class Archive:
             conditions.append(official_sql)
             params.extend(official_params)
         query += " WHERE " + " AND ".join(conditions or ["1"])
+        inc_sql, inc_params = _include_conversations_sql("id", include_conversation_ids)
+        query += inc_sql
+        params.extend(inc_params)
         query += _omit_conversations_sql("id", omit_conversations)
         params.extend(omit_conversations)
 
@@ -1506,6 +1579,7 @@ class Archive:
         exclude_official: bool = False,
         include_official_ids: Collection[str] | None = None,
         omit_conversations: Collection[str] = (),
+        include_conversation_ids: Collection[str] | None = None,
     ) -> tuple[list[dict[str, Any]], bool]:
         """Search messages by one or more keywords (OR semantics across readable text, link targets, attachment file names and quoted content).
 
@@ -1559,6 +1633,9 @@ class Archive:
 
         query += _omit_conversations_sql("m.conversation_id", omit_conversations)
         params.extend(omit_conversations)
+        inc_sql, inc_params = _include_conversations_sql("m.conversation_id", include_conversation_ids)
+        query += inc_sql
+        params.extend(inc_params)
 
         start_ts, end_ts = _parse_time_range(start, end)
 
@@ -1628,6 +1705,7 @@ class Archive:
         exclude_official: bool = False,
         include_official_ids: Collection[str] | None = None,
         omit_conversations: Collection[str] = (),
+        include_conversation_ids: Collection[str] | None = None,
         incremental: bool = False,
     ) -> tuple[list[dict[str, Any]], bool, int]:
         """Query all messages across conversations after a given time.
@@ -1663,8 +1741,10 @@ class Archive:
 
         comparison = ">" if incremental else ">="
         scope = f"m.channel = ? AND m.timestamp {comparison} ?{official_clause}"
+        inc_sql, inc_params = _include_conversations_sql("m.conversation_id", include_conversation_ids)
+        scope += inc_sql
         scope += _omit_conversations_sql("m.conversation_id", omit_conversations)
-        query_params = [channel, since_ts, *official_params, *omit_conversations]
+        query_params = [channel, since_ts, *official_params, *inc_params, *omit_conversations]
         with closing(self._connect()) as conn:
             if incremental:
                 conn.execute("BEGIN")

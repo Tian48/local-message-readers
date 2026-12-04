@@ -101,7 +101,7 @@ uv run line-reader conversations
 
 `line-reader` 會把 LINE 加密的本機 `.edb` 資料庫（含 WAL／SHM）複製到暫存資料夾，唯讀掃描執行中的 LINE 記憶體取得金鑰，並以 Windows DPAPI 加密快取在 `%LOCALAPPDATA%\local-message-readers\line-key-cache.bin`。後續執行會優先使用快取金鑰而不再掃描記憶體，只有在金鑰失效時才會重新掃描一次。若無法自動唯一偵測 `.edb` 路徑，可在 `settings.toml` 設定 `line_db_path` 或傳入 `--db-path`。
 
-一對一對話、群組、多人聊天室、OpenChat 社群聊天室與子聊天室都會列為對話；OpenChat 討論串不會列在對話清單中，其回覆會附掛在所屬社群聊天室下並帶 `thread_id`。官方帳號會照常寫入封存，預設從 `conversations`、`search` 與 `recent` 排除，除非將 ID 列入 `line_include_official_conversations`（不列入白名單仍可用 `messages <官方帳號>` 讀取）。若想在 `recent` 略過雜訊對話，可在 `line_exclude_conversations` 填入對話 ID（在 `--limit` 之前排除並回報 `excluded_messages`）。更新節流沿用 Teams 的設定。LINE 部分更新時會回報 `partial`，並保留上次成功的 `current_up_to`。
+一對一對話、群組、多人聊天室、OpenChat 社群聊天室與子聊天室都會列為對話；OpenChat 討論串不會列在對話清單中，其回覆會附掛在所屬社群聊天室下並帶 `thread_id`。官方帳號會照常寫入封存，預設從 `conversations`、`search` 與 `recent` 排除，除非將 ID 列入 `line_include_official_conversations`（不列入白名單仍可用 `messages <官方帳號>` 讀取）。在 `conversations`、`search` 或 `recent` 加上 `--folder <名稱>` 可只輸出該 LINE 桌面版自訂聊天室分類內的對話（資料夾內的官方帳號也會一併顯示）。若想在 `recent` 略過雜訊對話，可在 `line_exclude_conversations` 填入對話 ID（在 `--limit` 之前排除並回報 `excluded_messages`）。更新節流沿用 Teams 的設定。LINE 部分更新時會回報 `partial`，並保留上次成功的 `current_up_to`。
 
 LINE 的 `recent` 會從嚴格晚於 `--since` 的最早訊息開始，並保留分頁邊界上同一時間的所有訊息。要繼續讀取，原樣傳回最後一筆 `time`。更新不完整或失敗時，保留原本的游標，直到下一次成功更新。更新失敗後可用 `--no-refresh` 查詢已封存的紀錄。`recent` 依發送時間查詢，若事後補進的訊息時間在游標當下或更早，須從更早的時間重查。同名對話請從錯誤的 `alternatives` 清單選擇 ID。
 

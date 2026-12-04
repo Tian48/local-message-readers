@@ -41,6 +41,7 @@ def ingest_line(archive: Archive, db_path: Path) -> LineIngestOutcome:
         snapshot = read_line_data(conn)
     archive.ingest_conversations(CHANNEL, snapshot.conversations, source="local")
     archive.ingest_messages(CHANNEL, snapshot.messages, source="local")
+    archive.replace_channel_folders(CHANNEL, snapshot.folders, error=snapshot.folder_error)
     if not snapshot.failures:
         archive.record_sync(channel=CHANNEL, source="cache")
     return LineIngestOutcome(
