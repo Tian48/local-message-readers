@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 import sqlite3
 from contextlib import contextmanager
 from pathlib import Path
@@ -14,7 +15,9 @@ from readers.wechat_media import _is_inside_root, norm_compare_path, validate_de
 from readers.wechat_store import PlaintextCleanupError, WeChatCliStore
 
 
-def test_wechat_cli_store_restores_db_cache_globals(tmp_path: Path) -> None:
+def test_wechat_cli_store_keeps_db_cache_globals_on_the_deleted_run_dir(tmp_path: Path) -> None:
+    # upstream's atexit cleanup writes MTIME_FILE; it must keep pointing into this run's (deleted) temp directory,
+    # never back at the shared upstream cache
     class _DummyCache:
         CACHE_DIR = "orig-cache"
         MTIME_FILE = "orig-mtime"
@@ -24,11 +27,29 @@ def test_wechat_cli_store_restores_db_cache_globals(tmp_path: Path) -> None:
 
     with WeChatCliStore.open(app_factory=_DummyApp, db_cache_cls=_DummyCache) as store:
         assert store.db_dir == str(tmp_path)
-        assert _DummyCache.CACHE_DIR != "orig-cache"
-        assert _DummyCache.MTIME_FILE.endswith("_mtimes.json")
+        run_dir = _DummyCache.CACHE_DIR
+        assert run_dir != "orig-cache"
+        assert _DummyCache.MTIME_FILE == os.path.join(run_dir, "_mtimes.json")
 
-    assert _DummyCache.CACHE_DIR == "orig-cache"
-    assert _DummyCache.MTIME_FILE == "orig-mtime"
+    assert _DummyCache.CACHE_DIR == run_dir
+    assert _DummyCache.MTIME_FILE == os.path.join(run_dir, "_mtimes.json")
+    assert not os.path.exists(run_dir)
+
+
+def test_wechat_cli_store_raises_when_plaintext_dir_survives(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    class _DummyCache:
+        CACHE_DIR = "orig-cache"
+        MTIME_FILE = "orig-mtime"
+
+    class _DummyApp:
+        db_dir = str(tmp_path)
+
+    monkeypatch.setattr("readers.wechat_store.shutil.rmtree", lambda *a, **k: None)
+    with pytest.raises(PlaintextCleanupError):
+        with WeChatCliStore.open(app_factory=_DummyApp, db_cache_cls=_DummyCache):
+            pass
 
 
 def test_wechat_main_exits_3_on_plaintext_cleanup_error(
