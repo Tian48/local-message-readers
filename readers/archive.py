@@ -97,30 +97,31 @@ def _recompute_conversation_last_message(
     *,
     clear_when_empty: bool = False,
 ) -> None:
-    for conversation_id in conversation_ids:
+    """Recompute last_message_time/timestamp for the given conversations in set-based statements (never row by row)."""
+    ids_json = json.dumps(list(conversation_ids))
+    conn.execute(
+        """
+        UPDATE conversations
+        SET (last_message_time, last_message_timestamp) = (
+            SELECT m.time, m.timestamp FROM messages m
+            WHERE m.channel = conversations.channel AND m.conversation_id = conversations.id
+            ORDER BY m.timestamp DESC, m.id DESC LIMIT 1
+        )
+        WHERE channel = ? AND id IN (SELECT value FROM json_each(?))
+          AND EXISTS (SELECT 1 FROM messages m WHERE m.channel = conversations.channel AND m.conversation_id = conversations.id)
+        """,
+        (channel, ids_json),
+    )
+    if clear_when_empty:
         conn.execute(
             """
             UPDATE conversations
-            SET (last_message_time, last_message_timestamp) = (
-                SELECT m.time, m.timestamp FROM messages m
-                WHERE m.channel = conversations.channel AND m.conversation_id = conversations.id
-                ORDER BY m.timestamp DESC, m.id DESC LIMIT 1
-            )
-            WHERE channel = ? AND id = ?
-              AND EXISTS (SELECT 1 FROM messages m WHERE m.channel = conversations.channel AND m.conversation_id = conversations.id)
+            SET last_message_time = '', last_message_timestamp = 0
+            WHERE channel = ? AND id IN (SELECT value FROM json_each(?))
+              AND NOT EXISTS (SELECT 1 FROM messages m WHERE m.channel = conversations.channel AND m.conversation_id = conversations.id)
             """,
-            (channel, conversation_id),
+            (channel, ids_json),
         )
-        if clear_when_empty:
-            conn.execute(
-                """
-                UPDATE conversations
-                SET last_message_time = '', last_message_timestamp = 0
-                WHERE channel = ? AND id = ?
-                  AND NOT EXISTS (SELECT 1 FROM messages m WHERE m.channel = conversations.channel AND m.conversation_id = conversations.id)
-                """,
-                (channel, conversation_id),
-            )
 
 
 def _load_sources(raw: str | None) -> list[str]:

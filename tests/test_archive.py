@@ -1435,6 +1435,8 @@ def test_merge_conversation_into_detects_thread_id_version_conflict(tmp_path: Pa
     assert stats["unorderable_conflicts"] == 1
     assert len(failures) == 1
     assert "Version conflict" in failures[0]
+    msgs, _ = archive.query_messages(channel="line", conversation_id="dst")
+    assert [(m["id"], m.get("thread_id")) for m in msgs] == [("m_thread", "t_dst")]
 
 
 def test_fffd_and_placeholder_candidates_return_parsed_sources(tmp_path: Path) -> None:
@@ -1467,6 +1469,3 @@ def test_fffd_and_placeholder_candidates_return_parsed_sources(tmp_path: Path) -
     placeholders = archive.placeholder_candidates("teams")
     assert len(placeholders) == 1
     assert placeholders[0]["sources"] == ["cache"]
-
-
-
