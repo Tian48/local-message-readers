@@ -7,8 +7,7 @@ Read-only: exposes no send path (ADR-0002). Decrypted artifacts are written to a
 import argparse
 import hashlib
 import json
-import os
-import shutil
+import os  # noqa: F401
 import sqlite3
 import string
 import sys
@@ -37,9 +36,8 @@ from wechat_cli.core.messages import (
 from readers.settings import SETTINGS_HELP, get_setting
 from readers.settings import configure as configure_settings
 from readers.timeparse import FORMATS_HELP, parse_time_bound, parse_time_range
-from readers.wechat_media import _is_reparse_or_symlink, resolve_and_download_media
-
-TEMP_PREFIX = "wechat-reader-"
+from readers.wechat_media import resolve_and_download_media, validate_dest_dir
+from readers.wechat_store import TEMP_PREFIX, PlaintextCleanupError, WeChatCliStore, as_store
 _ASCII_LOWER = str.maketrans(string.ascii_uppercase, string.ascii_lowercase)
 
 
@@ -60,14 +58,43 @@ def _conversation(ctx):
     return {"id": ctx["username"], "name": ctx["display_name"], "is_group": ctx["is_group"]}
 
 
-def _message(row, ctx, names, id_to_username, self_id, app):
+def _store_hooks():
+    return {
+        "get_contact_names": get_contact_names,
+        "get_self_username": get_self_username,
+        "resolve_chat_context": resolve_chat_context,
+        "iter_table_contexts": _iter_table_contexts,
+        "load_search_contexts_from_db": _load_search_contexts_from_db,
+    }
+
+
+def _as_store(app):
+    return as_store(app, **_store_hooks())
+
+
+def _for_each_shard(table_contexts, fn):
+    """Group table contexts by SQLite shard path, open each shard, and collect per-shard failures."""
+    by_db = {}
+    for tc in table_contexts:
+        by_db.setdefault(tc["db_path"], []).append(tc)
+    failures = []
+    for db_path, contexts in by_db.items():
+        try:
+            with closing(sqlite3.connect(db_path)) as conn:
+                fn(conn, contexts)
+        except Exception as e:  # noqa: BLE001
+            failures.append(f"{db_path}: {e}")
+    return failures
+
+
+def _message(row, ctx, names, id_to_username, self_id, store):
     local_id, local_type, ts, real_sender_id, content, ct = row
     content = decompress_content(content, ct)
     if content is None:
         content = "(decompression failed)"
     sender_in_content, text = _format_message_text(
         local_id, local_type, content, ctx["is_group"], ctx["username"], ctx["display_name"],
-        names, app.display_name_fn, db_dir=app.db_dir, create_time_ts=ts,
+        names, store.display_name, db_dir=store.db_dir, create_time_ts=ts,
     )
     _, raw = _parse_message_content(content, local_type, ctx["is_group"])
     sender_id = id_to_username.get(real_sender_id, "")
@@ -80,7 +107,7 @@ def _message(row, ctx, names, id_to_username, self_id, app):
         "time": _iso(ts),
         "timestamp": ts,
         "sender_id": sender_id,
-        "sender": app.display_name_fn(sender_id, names) if sender_id else "",
+        "sender": store.display_name(sender_id, names) if sender_id else "",
         "is_self": bool(self_id) and sender_id == self_id,
         "type": format_msg_type(local_type),
         "text": text,
@@ -125,27 +152,22 @@ def _keyword_matches(conn, table_name, is_group, keywords, start_ts, end_ts, lim
 
 def _collect(app, table_contexts, limit, offset, start_ts=None, end_ts=None, keywords=None):
     """Take limit+offset+1 raw rows from each table, sort globally by time, detect truncation, slice the page, then format only the page that remains."""
+    store = _as_store(app)
     kw_list = list(keywords) if keywords else []
     fetch_limit = limit + offset + 1
-    candidates, failures = [], []
-    by_db = {}
-    for tc in table_contexts:
-        by_db.setdefault(tc["db_path"], []).append(tc)
-    for db_path, contexts in by_db.items():
-        try:
-            with closing(sqlite3.connect(db_path)) as conn:
-                id_to_username = _load_name2id_maps(conn)
-                for tc in contexts:
-                    if kw_list:
-                        rows = _keyword_matches(conn, tc["table_name"], tc["is_group"], kw_list, start_ts, end_ts,
-                                                fetch_limit)
-                        candidates.extend((row, tc, id_to_username, matched) for row, matched in rows)
-                    else:
-                        rows = _query_messages(conn, tc["table_name"], start_ts=start_ts, end_ts=end_ts,
-                                               limit=fetch_limit)
-                        candidates.extend((row, tc, id_to_username, None) for row in rows)
-        except Exception as e:  # noqa: BLE001
-            failures.append(f"{db_path}: {e}")
+    candidates = []
+
+    def _query_shard(conn, contexts):
+        id_to_username = _load_name2id_maps(conn)
+        for tc in contexts:
+            if kw_list:
+                rows = _keyword_matches(conn, tc["table_name"], tc["is_group"], kw_list, start_ts, end_ts, fetch_limit)
+                candidates.extend((row, tc, id_to_username, matched) for row, matched in rows)
+            else:
+                rows = _query_messages(conn, tc["table_name"], start_ts=start_ts, end_ts=end_ts, limit=fetch_limit)
+                candidates.extend((row, tc, id_to_username, None) for row in rows)
+
+    failures = _for_each_shard(table_contexts, _query_shard)
     candidates.sort(key=lambda c: c[0][2], reverse=True)
     if kw_list:
         seen = set()
@@ -161,12 +183,12 @@ def _collect(app, table_contexts, limit, offset, start_ts=None, end_ts=None, key
     page = candidates[offset:offset + limit]
     page.reverse()  # oldest to newest, matching reading order
 
-    names = get_contact_names(app.cache, app.decrypted_dir)
-    self_id = get_self_username(app.db_dir, app.cache, app.decrypted_dir)
+    names = store.contact_names()
+    self_id = store.self_username()
     messages = []
     for row, tc, id_to_username, matched in page:
         try:
-            msg = _message(row, tc, names, id_to_username, self_id, app)
+            msg = _message(row, tc, names, id_to_username, self_id, store)
             if matched is not None:
                 msg["conversation_name"] = tc["display_name"]
                 msg["is_group"] = tc["is_group"]
@@ -178,10 +200,11 @@ def _collect(app, table_contexts, limit, offset, start_ts=None, end_ts=None, key
 
 
 def list_conversations(app, limit):
-    path = app.cache.get(os.path.join("session", "session.db"))
+    store = _as_store(app)
+    path = store.session_db_path()
     if not path:
         raise ValueError("Cannot decrypt session.db")
-    names = get_contact_names(app.cache, app.decrypted_dir)
+    names = store.contact_names()
     with closing(sqlite3.connect(path)) as conn:
         rows = conn.execute("""
             SELECT username, unread_count, summary, last_timestamp, last_msg_type, last_msg_sender
@@ -209,69 +232,42 @@ def list_conversations(app, limit):
     return {"conversations": result}
 
 
-def _resolve(app, conversation):
-    ctx = resolve_chat_context(conversation, app.msg_db_keys, app.cache, app.decrypted_dir)
-    if not ctx:
-        raise ValueError(f"conversation not found: {conversation}")
-    return ctx
-
-
 def get_messages(app, conversation, limit, offset, start, end):
+    store = _as_store(app)
     start_ts, end_ts = parse_time_range(start, end)
-    ctx = _resolve(app, conversation)
-    messages, truncated, failures = _collect(app, list(_iter_table_contexts(ctx)), limit, offset, start_ts, end_ts)
+    ctx, contexts = store.resolve_table_contexts(conversation)
+    messages, truncated, failures = _collect(store, contexts, limit, offset, start_ts, end_ts)
     return {"conversation": _conversation(ctx), "truncated": truncated, "messages": messages, "failures": failures}
-
-
-def _load_all_contexts(app):
-    names = get_contact_names(app.cache, app.decrypted_dir)
-    contexts, failures = [], []
-    for rel_key in app.msg_db_keys:
-        path = app.cache.get(rel_key)
-        if not path:
-            continue
-        try:
-            with closing(sqlite3.connect(path)) as conn:
-                # For a table that cannot be mapped to a conversation id, the results cannot be attributed; skip it
-                contexts.extend(
-                    c for c in _load_search_contexts_from_db(conn, path, names)
-                    if c["username"] and not is_official_account(c["username"])
-                )
-        except Exception as e:  # noqa: BLE001
-            failures.append(f"{rel_key}: {e}")
-    return contexts, failures
 
 
 def _count_messages(table_contexts, start_ts=None, end_ts=None):
     clauses, params = _build_message_filters(start_ts, end_ts)
     where_sql = f"WHERE {' AND '.join(clauses)}" if clauses else ""
-    total, failures = 0, []
-    by_db = {}
-    for tc in table_contexts:
-        by_db.setdefault(tc["db_path"], []).append(tc)
-    for db_path, contexts in by_db.items():
-        try:
-            with closing(sqlite3.connect(db_path)) as conn:
-                for tc in contexts:
-                    table_name = tc["table_name"]
-                    if not _is_safe_msg_table_name(table_name):
-                        raise ValueError(f"Invalid message table name: {table_name}")
-                    total += conn.execute(f"SELECT COUNT(*) FROM [{table_name}] {where_sql}", params).fetchone()[0]
-        except Exception as e:  # noqa: BLE001
-            failures.append(f"{db_path}: {e}")
+    total = 0
+
+    def _count_shard(conn, contexts):
+        nonlocal total
+        for tc in contexts:
+            table_name = tc["table_name"]
+            if not _is_safe_msg_table_name(table_name):
+                raise ValueError(f"Invalid message table name: {table_name}")
+            total += conn.execute(f"SELECT COUNT(*) FROM [{table_name}] {where_sql}", params).fetchone()[0]
+
+    failures = _for_each_shard(table_contexts, _count_shard)
     return total, failures
 
 
 def search(app, keyword, conversation, limit, start, end):
+    store = _as_store(app)
     start_ts, end_ts = parse_time_range(start, end)
     kw_list = [keyword] if isinstance(keyword, str) else list(keyword)
     kw_list = list(dict.fromkeys(kw for kw in kw_list if kw))
     failures = []
     if conversation:
-        contexts = list(_iter_table_contexts(_resolve(app, conversation)))
+        _, contexts = store.resolve_table_contexts(conversation)
     else:
-        contexts, failures = _load_all_contexts(app)
-    messages, truncated, collect_failures = _collect(app, contexts, limit, 0, start_ts, end_ts, keywords=kw_list)
+        contexts, failures = store.all_table_contexts(exclude_official=is_official_account)
+    messages, truncated, collect_failures = _collect(store, contexts, limit, 0, start_ts, end_ts, keywords=kw_list)
     out = {"keywords": kw_list, "truncated": truncated, "messages": messages, "failures": failures + collect_failures}
     if len(kw_list) == 1:
         out["keyword"] = kw_list[0]
@@ -283,12 +279,13 @@ def recent(app, since, limit, exclude_conversations=None):
     # --since includes the boundary second, so messages in the same second are not missed but the previous last message reappears: the caller dedupes by (conversation_id, id)
 
     # Fetch one extra message to detect truncation; when truncated, keep the latest `limit` messages and the caller should raise --limit to read the rest
+    store = _as_store(app)
     start_ts, end_ts = parse_time_range(since, "")
     excluded_ids = {cid for cid in (exclude_conversations or ()) if cid}
-    contexts, failures = _load_all_contexts(app)
+    contexts, failures = store.all_table_contexts(exclude_official=is_official_account)
     included = [c for c in contexts if c["username"] not in excluded_ids]
     excluded_contexts = [c for c in contexts if c["username"] in excluded_ids]
-    messages, truncated, collect_failures = _collect(app, included, limit, 0, start_ts, end_ts)
+    messages, truncated, collect_failures = _collect(store, included, limit, 0, start_ts, end_ts)
     excluded_messages, count_failures = _count_messages(excluded_contexts, start_ts, end_ts)
     return {
         "since": since,
@@ -299,68 +296,13 @@ def recent(app, since, limit, exclude_conversations=None):
     }
 
 
-def _norm_compare_path(path):
-    real = os.path.realpath(path)
-    if real.upper().startswith("\\\\?\\UNC\\"):
-        real = "\\\\" + real[8:]
-    elif real.startswith("\\\\?\\"):
-        real = real[4:]
-    return os.path.normcase(real)
-
-
-def _validate_dest_dir(app, dest_dir):
-    if not os.path.isdir(dest_dir):
-        raise ValueError(f"Destination is not an existing directory: {dest_dir}")
-    db_dir_norm = os.path.normpath(app.db_dir)
-    account_root = os.path.dirname(db_dir_norm)
-    msg_root = os.path.join(account_root, "msg")
-    protected_roots = [account_root, db_dir_norm, msg_root]
-    for parent in (account_root, msg_root):
-        if os.path.isdir(parent):
-            try:
-                with os.scandir(parent) as entries:
-                    for entry in entries:
-                        try:
-                            st = os.lstat(entry.path)
-                        except OSError:
-                            continue
-                        if _is_reparse_or_symlink(st):
-                            protected_roots.append(os.path.realpath(entry.path))
-            except OSError:
-                pass
-    norm_dest = _norm_compare_path(dest_dir)
-    for root in protected_roots:
-        norm_root = _norm_compare_path(root)
-        try:
-            common = os.path.commonpath([norm_root, norm_dest])
-        except ValueError:
-            common = ""
-        if common == norm_root:
-            raise ValueError("Destination must not be inside the WeChat account folder")
-
-
-def _find_message(app, ctx, message_id, target_ts):
+def _find_message(store, ctx, message_id, target_ts):
     table_name = "Msg_" + hashlib.md5(ctx["username"].encode("utf-8")).hexdigest()
     if not _is_safe_msg_table_name(table_name):
         raise ValueError(f"Invalid message table name: {table_name}")
     matches = []
-    failures = []
-    for rel_key in app.msg_db_keys:
-        shard_disk_path = os.path.join(app.db_dir, rel_key)
-        try:
-            os.stat(shard_disk_path)
-        except (FileNotFoundError, NotADirectoryError):
-            continue
-        except OSError as e:
-            failures.append(f"{rel_key}: {e}")
-            continue
-        try:
-            db_path = app.cache.get(rel_key)
-        except Exception:  # noqa: BLE001
-            db_path = None
-        if not db_path:
-            failures.append(f"{rel_key}: could not be opened")
-            continue
+    shards, failures = store.open_message_shards()
+    for rel_key, db_path in shards:
         try:
             with closing(sqlite3.connect(db_path)) as conn:
                 has_table = conn.execute(
@@ -419,24 +361,20 @@ def _find_message(app, ctx, message_id, target_ts):
 
 
 def download_media(app, message_id, conversation, dest_dir, time_str=""):
-    _validate_dest_dir(app, dest_dir)
+    store = _as_store(app)
+    msg_root = validate_dest_dir(store.db_dir, dest_dir)
     parsed_time = parse_time_bound(time_str) if time_str else None
     target_ts = int(parsed_time) if parsed_time is not None else None
-    ctx = _resolve(app, conversation)
+    ctx, _ = store.resolve_table_contexts(conversation)
 
-    row, failures, err_result = _find_message(app, ctx, message_id, target_ts)
+    row, failures, err_result = _find_message(store, ctx, message_id, target_ts)
     if err_result is not None:
         return err_result
 
     _, local_type, create_ts, _, raw_content, ct = row
     content = decompress_content(raw_content, ct)
 
-    try:
-        hardlink_db_path = app.cache.get(os.path.join("hardlink", "hardlink.db"))
-    except Exception:  # noqa: BLE001
-        hardlink_db_path = None
-
-    msg_root = os.path.join(os.path.dirname(os.path.normpath(app.db_dir)), "msg")
+    hardlink_db_path = store.hardlink_db_path()
     items = resolve_and_download_media(
         hardlink_db_path,
         msg_root,
@@ -490,49 +428,53 @@ def _parser():
     return p
 
 
-def _run(args):
+def _run(args, store=None):
     if args.cmd != "download":
         validate_pagination(args.limit, getattr(args, "offset", 0), limit_max=None)
     if args.cmd == "search":
         if any(not kw.strip() for kw in args.keywords):
             raise ValueError("Search keyword must not be blank")
-    app = AppContext()
+    active_store = _as_store(AppContext()) if store is None else _as_store(store)
     if args.cmd == "conversations":
-        return list_conversations(app, args.limit)
+        return list_conversations(active_store, args.limit)
     if args.cmd == "messages":
-        return get_messages(app, args.conversation, args.limit, args.offset, args.start, args.end)
+        return get_messages(active_store, args.conversation, args.limit, args.offset, args.start, args.end)
     if args.cmd == "recent":
         excluded = get_setting("wechat_exclude_conversations") or []
-        return recent(app, args.since, args.limit, exclude_conversations=excluded)
+        return recent(active_store, args.since, args.limit, exclude_conversations=excluded)
     if args.cmd == "download":
-        return download_media(app, args.message_id, args.conversation, args.to_dir, time_str=args.msg_time)
-    return search(app, args.keywords, args.conversation, args.limit, args.start, args.end)
+        return download_media(active_store, args.message_id, args.conversation, args.to_dir, time_str=args.msg_time)
+    return search(active_store, args.keywords, args.conversation, args.limit, args.start, args.end)
 
 
-def main(argv=None):
+def main(argv=None, *, store_factory=None):
     sys.stdout.reconfigure(encoding="utf-8")
     args = _parser().parse_args(argv)
-    # The upstream cache directory is a class attribute; point it at this run's dedicated temp directory and delete the whole thing at exit, leaving the upstream shared cache untouched
-    cache_dir = tempfile.mkdtemp(prefix=TEMP_PREFIX)
-    DBCache.CACHE_DIR = cache_dir
-    DBCache.MTIME_FILE = os.path.join(cache_dir, "_mtimes.json")
+    if store_factory is None:
+        def _default_factory():
+            return WeChatCliStore.open(
+                app_factory=AppContext,
+                db_cache_cls=DBCache,
+                temp_prefix=TEMP_PREFIX,
+                mkdtemp_fn=tempfile.mkdtemp,
+                **_store_hooks(),
+            )
+        store_factory = _default_factory
+
     try:
         configure_settings(args.settings)
-        result = _run(args)
+        with store_factory() as store:
+            result = _run(args, store=store)
         if "error" in result:
             code = 1
         elif "items" in result:
             code = 0 if any(item["status"] == "resolved" for item in result["items"]) else 1
         else:
             code = 0
+    except PlaintextCleanupError as e:
+        result, code = {"error": str(e)}, 3
     except Exception as e:  # noqa: BLE001 — any failure is reported to the Local Agent as JSON
         result, code = {"error": str(e)}, 1
-    finally:
-        # finally also runs on Ctrl+C interruption; the plaintext is still deleted on interruption
-        shutil.rmtree(cache_dir, ignore_errors=True)
-    if os.path.exists(cache_dir):
-        # Plaintext that cannot be deleted (for example a locked file) must not count as success; do not print what was read, report an error for the caller to handle
-        result, code = {"error": f"Decrypted plaintext could not be deleted; delete it manually: {cache_dir}"}, 3
     print(json.dumps(result, ensure_ascii=False, indent=None if code else 2))
     return code
 

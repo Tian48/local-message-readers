@@ -56,14 +56,57 @@ def _is_safe_component(part: str | None) -> bool:
     return os.path.splitdrive(part)[0] == ""
 
 
+def norm_compare_path(path: str) -> str:
+    """Normalize a path for safe prefix/containment comparison on Windows (stripping \\\\?\\ prefixes)."""
+    real = os.path.realpath(path)
+    if real.upper().startswith("\\\\?\\UNC\\"):
+        real = "\\\\" + real[8:]
+    elif real.startswith("\\\\?\\"):
+        real = real[4:]
+    return os.path.normcase(real)
+
+
 def _is_inside_root(candidate: str, root: str) -> bool:
-    norm_root = os.path.normcase(os.path.realpath(root))
-    norm_cand = os.path.normcase(os.path.realpath(candidate))
+    norm_root = norm_compare_path(root)
+    norm_cand = norm_compare_path(candidate)
     try:
         common = os.path.commonpath([norm_root, norm_cand])
     except ValueError:
         return False
     return common == norm_root and norm_cand != norm_root
+
+
+def validate_dest_dir(db_dir: str, dest_dir: str) -> str:
+    """Validate dest_dir is an existing directory outside the WeChat account folder, returning msg_root."""
+    if not os.path.isdir(dest_dir):
+        raise ValueError(f"Destination is not an existing directory: {dest_dir}")
+    db_dir_norm = os.path.normpath(db_dir)
+    account_root = os.path.dirname(db_dir_norm)
+    msg_root = os.path.join(account_root, "msg")
+    protected_roots = [account_root, db_dir_norm, msg_root]
+    for parent in (account_root, msg_root):
+        if os.path.isdir(parent):
+            try:
+                with os.scandir(parent) as entries:
+                    for entry in entries:
+                        try:
+                            st = os.lstat(entry.path)
+                        except OSError:
+                            continue
+                        if _is_reparse_or_symlink(st):
+                            protected_roots.append(os.path.realpath(entry.path))
+            except OSError:
+                pass
+    norm_dest = norm_compare_path(dest_dir)
+    for root in protected_roots:
+        norm_root = norm_compare_path(root)
+        try:
+            common = os.path.commonpath([norm_root, norm_dest])
+        except ValueError:
+            common = ""
+        if common == norm_root:
+            raise ValueError("Destination must not be inside the WeChat account folder")
+    return msg_root
 
 
 def _is_reparse_or_symlink(st: os.stat_result) -> bool:
