@@ -7,29 +7,21 @@ Read-only: exposes no send path (ADR-0002). Decrypted artifacts are written to a
 import argparse
 import hashlib
 import json
-import os  # noqa: F401
 import sqlite3
 import string
 import sys
-import tempfile
 from contextlib import closing
 from datetime import datetime
 
-from wechat_cli.core.contacts import get_contact_names, get_self_username
-from wechat_cli.core.context import AppContext
-from wechat_cli.core.db_cache import DBCache
 from wechat_cli.core.messages import (
     _build_message_filters,
     _format_message_text,
     _is_safe_msg_table_name,
-    _iter_table_contexts,
     _load_name2id_maps,
-    _load_search_contexts_from_db,
     _parse_message_content,
     _query_messages,
     decompress_content,
     format_msg_type,
-    resolve_chat_context,
     validate_pagination,
 )
 
@@ -37,7 +29,8 @@ from readers.settings import SETTINGS_HELP, get_setting
 from readers.settings import configure as configure_settings
 from readers.timeparse import FORMATS_HELP, parse_time_bound, parse_time_range
 from readers.wechat_media import resolve_and_download_media, validate_dest_dir
-from readers.wechat_store import TEMP_PREFIX, PlaintextCleanupError, WeChatCliStore, as_store
+from readers.wechat_store import TEMP_PREFIX as TEMP_PREFIX
+from readers.wechat_store import PlaintextCleanupError, WeChatCliStore, WeChatStore
 _ASCII_LOWER = str.maketrans(string.ascii_uppercase, string.ascii_lowercase)
 
 
@@ -56,20 +49,6 @@ def _iso(ts):
 
 def _conversation(ctx):
     return {"id": ctx["username"], "name": ctx["display_name"], "is_group": ctx["is_group"]}
-
-
-def _store_hooks():
-    return {
-        "get_contact_names": get_contact_names,
-        "get_self_username": get_self_username,
-        "resolve_chat_context": resolve_chat_context,
-        "iter_table_contexts": _iter_table_contexts,
-        "load_search_contexts_from_db": _load_search_contexts_from_db,
-    }
-
-
-def _as_store(app):
-    return as_store(app, **_store_hooks())
 
 
 def _for_each_shard(table_contexts, fn):
@@ -150,9 +129,8 @@ def _keyword_matches(conn, table_name, is_group, keywords, start_ts, end_ts, lim
     return matches
 
 
-def _collect(app, table_contexts, limit, offset, start_ts=None, end_ts=None, keywords=None):
+def _collect(store: WeChatStore, table_contexts, limit, offset, start_ts=None, end_ts=None, keywords=None):
     """Take limit+offset+1 raw rows from each table, sort globally by time, detect truncation, slice the page, then format only the page that remains."""
-    store = _as_store(app)
     kw_list = list(keywords) if keywords else []
     fetch_limit = limit + offset + 1
     candidates = []
@@ -199,8 +177,7 @@ def _collect(app, table_contexts, limit, offset, start_ts=None, end_ts=None, key
     return messages, truncated, failures
 
 
-def list_conversations(app, limit):
-    store = _as_store(app)
+def list_conversations(store: WeChatStore, limit):
     path = store.session_db_path()
     if not path:
         raise ValueError("Cannot decrypt session.db")
@@ -232,8 +209,7 @@ def list_conversations(app, limit):
     return {"conversations": result}
 
 
-def get_messages(app, conversation, limit, offset, start, end):
-    store = _as_store(app)
+def get_messages(store: WeChatStore, conversation, limit, offset, start, end):
     start_ts, end_ts = parse_time_range(start, end)
     ctx, contexts = store.resolve_table_contexts(conversation)
     messages, truncated, failures = _collect(store, contexts, limit, offset, start_ts, end_ts)
@@ -257,8 +233,7 @@ def _count_messages(table_contexts, start_ts=None, end_ts=None):
     return total, failures
 
 
-def search(app, keyword, conversation, limit, start, end):
-    store = _as_store(app)
+def search(store: WeChatStore, keyword, conversation, limit, start, end):
     start_ts, end_ts = parse_time_range(start, end)
     kw_list = [keyword] if isinstance(keyword, str) else list(keyword)
     kw_list = list(dict.fromkeys(kw for kw in kw_list if kw))
@@ -274,12 +249,11 @@ def search(app, keyword, conversation, limit, start, end):
     return out
 
 
-def recent(app, since, limit, exclude_conversations=None):
+def recent(store: WeChatStore, since, limit, exclude_conversations=None):
     # The reader does not keep a read position: the Local Agent remembers the last time it read up to and passes it back with --since next time (issue #2).
     # --since includes the boundary second, so messages in the same second are not missed but the previous last message reappears: the caller dedupes by (conversation_id, id)
 
     # Fetch one extra message to detect truncation; when truncated, keep the latest `limit` messages and the caller should raise --limit to read the rest
-    store = _as_store(app)
     start_ts, end_ts = parse_time_range(since, "")
     excluded_ids = {cid for cid in (exclude_conversations or ()) if cid}
     contexts, failures = store.all_table_contexts(exclude_official=is_official_account)
@@ -360,8 +334,7 @@ def _find_message(store, ctx, message_id, target_ts):
     return deduped[0], failures, None
 
 
-def download_media(app, message_id, conversation, dest_dir, time_str=""):
-    store = _as_store(app)
+def download_media(store: WeChatStore, message_id, conversation, dest_dir, time_str=""):
     msg_root = validate_dest_dir(store.db_dir, dest_dir)
     parsed_time = parse_time_bound(time_str) if time_str else None
     target_ts = int(parsed_time) if parsed_time is not None else None
@@ -428,41 +401,36 @@ def _parser():
     return p
 
 
-def _run(args, store=None):
+def _validate_args(args) -> None:
     if args.cmd != "download":
         validate_pagination(args.limit, getattr(args, "offset", 0), limit_max=None)
-    if args.cmd == "search":
-        if any(not kw.strip() for kw in args.keywords):
-            raise ValueError("Search keyword must not be blank")
-    active_store = _as_store(AppContext()) if store is None else _as_store(store)
+    if args.cmd == "search" and any(not kw.strip() for kw in args.keywords):
+        raise ValueError("Search keyword must not be blank")
+
+
+def _run(args, store: WeChatStore):
+    _validate_args(args)
     if args.cmd == "conversations":
-        return list_conversations(active_store, args.limit)
+        return list_conversations(store, args.limit)
     if args.cmd == "messages":
-        return get_messages(active_store, args.conversation, args.limit, args.offset, args.start, args.end)
+        return get_messages(store, args.conversation, args.limit, args.offset, args.start, args.end)
     if args.cmd == "recent":
         excluded = get_setting("wechat_exclude_conversations") or []
-        return recent(active_store, args.since, args.limit, exclude_conversations=excluded)
+        return recent(store, args.since, args.limit, exclude_conversations=excluded)
     if args.cmd == "download":
-        return download_media(active_store, args.message_id, args.conversation, args.to_dir, time_str=args.msg_time)
-    return search(active_store, args.keywords, args.conversation, args.limit, args.start, args.end)
+        return download_media(store, args.message_id, args.conversation, args.to_dir, time_str=args.msg_time)
+    return search(store, args.keywords, args.conversation, args.limit, args.start, args.end)
 
 
 def main(argv=None, *, store_factory=None):
     sys.stdout.reconfigure(encoding="utf-8")
     args = _parser().parse_args(argv)
     if store_factory is None:
-        def _default_factory():
-            return WeChatCliStore.open(
-                app_factory=AppContext,
-                db_cache_cls=DBCache,
-                temp_prefix=TEMP_PREFIX,
-                mkdtemp_fn=tempfile.mkdtemp,
-                **_store_hooks(),
-            )
-        store_factory = _default_factory
+        store_factory = WeChatCliStore.open
 
     try:
         configure_settings(args.settings)
+        _validate_args(args)
         with store_factory() as store:
             result = _run(args, store=store)
         if "error" in result:

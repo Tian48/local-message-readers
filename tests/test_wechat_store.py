@@ -157,3 +157,21 @@ def test_wechat_media_norm_compare_path_and_validate_dest_dir(tmp_path: Path) ->
 
     with pytest.raises(ValueError, match="WeChat account folder"):
         validate_dest_dir(str(db_dir), str(msg_dir))
+
+
+def test_wechat_main_validates_args_before_opening_store(capsys: pytest.CaptureFixture[str]) -> None:
+    opened = False
+
+    @contextmanager
+    def _fail_if_opened():
+        nonlocal opened
+        opened = True
+        raise AssertionError("store_factory must not be called on invalid args")
+        yield  # pragma: no cover
+
+    for bad_argv in (["conversations", "--limit", "0"], ["search", "   "]):
+        code = wechat.main(bad_argv, store_factory=_fail_if_opened)
+        out = json.loads(capsys.readouterr().out)
+        assert code == 1
+        assert "error" in out
+        assert opened is False

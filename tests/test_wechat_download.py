@@ -15,8 +15,12 @@ import pytest
 import zstandard
 from conftest import settings_args
 from wechat_cli.core.messages import _XML_UNSAFE_RE
+from wechat_fakes import FakeWeChatStore
 
 from readers import wechat, wechat_media
+from readers.wechat_store import WeChatCliStore
+
+_STORES_BY_PATH: dict[Path, FakeWeChatStore] = {}
 
 
 def _msg_table(username: str) -> str:
@@ -156,30 +160,15 @@ def _setup_wechat_env(
     if cache_overrides:
         key_to_path.update(cache_overrides)
 
-    class FakeCache:
-        def get(self, key: str) -> str | None:
-            if key == os.path.join("hardlink", "hardlink.db"):
-                return str(hardlink_db) if hardlink_db is not None else None
-            if key in key_to_path:
-                return key_to_path[key]
-            return str(msg_dbs[0][0])
-
-    fake_app = SimpleNamespace(
-        cache=FakeCache(),
-        decrypted_dir=str(tmp_path),
-        db_dir=db_dir_override or str(db_dir),
+    store = FakeWeChatStore(
+        db_dir=db_dir_override or db_dir,
+        hardlink_db=hardlink_db,
+        names={conv_id: conv_name},
+        contexts=contexts,
         msg_db_keys=msg_db_keys,
-        display_name_fn=lambda uid, m: m.get(uid, uid),
+        key_to_path=key_to_path,
     )
-    monkeypatch.setattr(wechat, "AppContext", lambda: fake_app)
-    monkeypatch.setattr(wechat, "get_contact_names", lambda cache, dec_dir: {conv_id: conv_name})
-    monkeypatch.setattr(wechat, "get_self_username", lambda d, c, dec: "wxid_self")
-    monkeypatch.setattr(
-        wechat,
-        "resolve_chat_context",
-        lambda conv, keys, cache, dec_dir: contexts[0] if conv in (conv_id, conv_name) else None,
-    )
-    monkeypatch.setattr(wechat, "_iter_table_contexts", lambda ctx: contexts)
+    _STORES_BY_PATH[tmp_path] = store
     return account_root, msg_root
 
 
@@ -202,7 +191,7 @@ def _run_download(
     ]
     if msg_time is not None:
         argv.extend(["--time", msg_time])
-    code = wechat.main(argv)
+    code = wechat.main(argv, store_factory=_STORES_BY_PATH[tmp_path].factory)
     out = json.loads(capsys.readouterr().out)
     return code, out
 
@@ -1103,18 +1092,41 @@ def test_download_temp_dir_deleted_after_main(
     mconn.close()
 
     created_dirs: list[str] = []
-    real_mkdtemp = tempfile.mkdtemp
+    mkdtemp_root = tmp_path / "mkdtemp"
+    mkdtemp_root.mkdir()
 
     def spy_mkdtemp(*args, **kwargs):
-        d = real_mkdtemp(*args, **kwargs)
+        d = tempfile.mkdtemp(dir=mkdtemp_root, **kwargs)
         created_dirs.append(d)
         return d
 
-    monkeypatch.setattr(wechat.tempfile, "mkdtemp", spy_mkdtemp)
+    class _DummyCache:
+        CACHE_DIR = "orig"
+        MTIME_FILE = "orig"
+
+    store = _STORES_BY_PATH[tmp_path]
+
+    def _cli_store_factory():
+        from contextlib import contextmanager
+
+        @contextmanager
+        def _cm():
+            with WeChatCliStore.open(
+                app_factory=lambda: SimpleNamespace(db_dir=store.db_dir),
+                db_cache_cls=_DummyCache,
+                mkdtemp_fn=spy_mkdtemp,
+            ):
+                yield store
+
+        return _cm()
 
     dest = tmp_path / "out"
     dest.mkdir()
-    code, out = _run_download(tmp_path, 999, "wxid_alice", dest, capsys)
+    code = wechat.main(
+        [*settings_args(tmp_path), "download", "999", "--conversation", "wxid_alice", "--to", str(dest)],
+        store_factory=_cli_store_factory,
+    )
+    out = json.loads(capsys.readouterr().out)
     assert code == 0
     assert out["items"][0]["name"] == "clean.pdf"
     assert len(created_dirs) == 1
@@ -1299,7 +1311,7 @@ def test_download_shard_stat_permission_error_fails_closed_without_time(
             raise PermissionError("access denied")
         return orig_stat(path, *args, **kwargs)
 
-    monkeypatch.setattr(wechat.os, "stat", fake_stat)
+    _STORES_BY_PATH[tmp_path]._stat_fn = fake_stat
 
     dest = tmp_path / "out"
     dest.mkdir()
@@ -1447,7 +1459,10 @@ def test_existing_messages_subcommand_json_unchanged(
     mconn.close()
 
     _setup_wechat_env(monkeypatch, tmp_path, hardlink_db=None, msg_dbs=[(msg_db, MSG_TABLE)])
-    code = wechat.main([*settings_args(tmp_path), "messages", "wxid_alice", "--limit", "10"])
+    code = wechat.main(
+        [*settings_args(tmp_path), "messages", "wxid_alice", "--limit", "10"],
+        store_factory=_STORES_BY_PATH[tmp_path].factory,
+    )
     assert code == 0
     out = json.loads(capsys.readouterr().out)
     assert set(out.keys()) == {"conversation", "truncated", "messages", "failures"}

@@ -5,10 +5,10 @@ from __future__ import annotations
 import json
 import sqlite3
 from pathlib import Path
-from types import SimpleNamespace
 
 import pytest
 import zstandard
+from wechat_fakes import FakeWeChatStore
 
 from readers import wechat
 
@@ -70,7 +70,7 @@ def _make_wechat_db(db_path: Path) -> None:
     conn.close()
 
 
-def _patch_wechat(monkeypatch: pytest.MonkeyPatch, db_path: Path, tmp_path: Path) -> None:
+def _make_store(db_path: Path, tmp_path: Path) -> FakeWeChatStore:
     names = {
         "1001@chatroom": "Logistics Group",
         "wxid_alice": "Alice Example",
@@ -92,38 +92,17 @@ def _patch_wechat(monkeypatch: pytest.MonkeyPatch, db_path: Path, tmp_path: Path
             "is_group": False,
         },
     ]
-
-    class FakeCache:
-        def get(self, key: str) -> str:
-            return str(db_path)
-
-    fake_app = SimpleNamespace(
-        cache=FakeCache(),
-        decrypted_dir=str(tmp_path),
-        db_dir=str(tmp_path),
-        msg_db_keys=["msg_0.db"],
-        display_name_fn=lambda uid, m: m.get(uid, uid),
-    )
-    monkeypatch.setattr(wechat, "AppContext", lambda: fake_app)
-    monkeypatch.setattr(wechat, "get_contact_names", lambda cache, dec_dir: names)
-    monkeypatch.setattr(wechat, "get_self_username", lambda db_dir, cache, dec_dir: "wxid_self")
-    monkeypatch.setattr(wechat, "_load_search_contexts_from_db", lambda conn, path, n: contexts)
-    monkeypatch.setattr(
-        wechat,
-        "resolve_chat_context",
-        lambda conv, keys, cache, dec_dir: next((c for c in contexts if c["username"] == conv or c["display_name"] == conv), None),
-    )
-    monkeypatch.setattr(wechat, "_iter_table_contexts", lambda ctx: [ctx])
+    return FakeWeChatStore(db_dir=tmp_path, names=names, contexts=contexts)
 
 
 def test_wechat_search_multi_keyword_zstd_and_enrichment(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
     db_path = tmp_path / "msg_0.db"
     _make_wechat_db(db_path)
-    _patch_wechat(monkeypatch, db_path, tmp_path)
+    store = _make_store(db_path, tmp_path)
 
-    code = wechat.main(["search", "telex release", "bill of lading", "telex release", "--limit", "3"])
+    code = wechat.main(["search", "telex release", "bill of lading", "telex release", "--limit", "3"], store_factory=store.factory)
     assert code == 0
     out = json.loads(capsys.readouterr().out)
 
@@ -146,13 +125,13 @@ def test_wechat_search_multi_keyword_zstd_and_enrichment(
 
 
 def test_wechat_search_single_keyword_and_exact_limit(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
     db_path = tmp_path / "msg_0.db"
     _make_wechat_db(db_path)
-    _patch_wechat(monkeypatch, db_path, tmp_path)
+    store = _make_store(db_path, tmp_path)
 
-    code = wechat.main(["search", "telex release", "--limit", "3"])
+    code = wechat.main(["search", "telex release", "--limit", "3"], store_factory=store.factory)
     assert code == 0
     out = json.loads(capsys.readouterr().out)
 
@@ -163,34 +142,34 @@ def test_wechat_search_single_keyword_and_exact_limit(
 
 
 def test_wechat_search_rejects_blank_keywords(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
     db_path = tmp_path / "msg_0.db"
     _make_wechat_db(db_path)
-    _patch_wechat(monkeypatch, db_path, tmp_path)
+    store = _make_store(db_path, tmp_path)
 
     for blank in ("", "   "):
-        code = wechat.main(["search", blank])
+        code = wechat.main(["search", blank], store_factory=store.factory)
         assert code != 0
         out = json.loads(capsys.readouterr().out)
         assert set(out) == {"error"}
 
 
 def test_wechat_messages_truncated_with_offset(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
     db_path = tmp_path / "msg_0.db"
     _make_wechat_db(db_path)
-    _patch_wechat(monkeypatch, db_path, tmp_path)
+    store = _make_store(db_path, tmp_path)
 
     # Logistics Group has 3 messages (1, 2, 3)
-    code = wechat.main(["messages", "Logistics Group", "--limit", "2", "--offset", "0"])
+    code = wechat.main(["messages", "Logistics Group", "--limit", "2", "--offset", "0"], store_factory=store.factory)
     assert code == 0
     out = json.loads(capsys.readouterr().out)
     assert out["truncated"] is True
     assert [m["id"] for m in out["messages"]] == [2, 3]
 
-    code = wechat.main(["messages", "Logistics Group", "--limit", "2", "--offset", "1"])
+    code = wechat.main(["messages", "Logistics Group", "--limit", "2", "--offset", "1"], store_factory=store.factory)
     assert code == 0
     out_off = json.loads(capsys.readouterr().out)
     assert out_off["truncated"] is False
@@ -198,13 +177,13 @@ def test_wechat_messages_truncated_with_offset(
 
 
 def test_wechat_recent_unchanged_schema(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
     db_path = tmp_path / "msg_0.db"
     _make_wechat_db(db_path)
-    _patch_wechat(monkeypatch, db_path, tmp_path)
+    store = _make_store(db_path, tmp_path)
 
-    code = wechat.main(["recent", "--since", "2026-01-01", "--limit", "3"])
+    code = wechat.main(["recent", "--since", "2026-01-01", "--limit", "3"], store_factory=store.factory)
     assert code == 0
     out = json.loads(capsys.readouterr().out)
     assert out["truncated"] is True
@@ -215,9 +194,7 @@ def test_wechat_recent_unchanged_schema(
         assert "is_group" not in m
 
 
-def test_wechat_search_keeps_same_local_id_from_different_databases(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
-) -> None:
+def test_wechat_search_keeps_same_local_id_from_different_databases(tmp_path: Path) -> None:
     """local_id is unique only inside one message database; the multi-keyword de-duplication must not merge two databases' rows."""
     table = "Msg_33333333333333333333333333333333"
     contexts = []
@@ -237,17 +214,16 @@ def test_wechat_search_keeps_same_local_id_from_different_databases(
             {"db_path": str(db_path), "table_name": table, "username": "wxid_alice",
              "display_name": "Alice Example", "is_group": False}
         )
-    fake_app = SimpleNamespace(
-        cache=None, decrypted_dir=str(tmp_path), db_dir=str(tmp_path), msg_db_keys=[],
-        display_name_fn=lambda uid, m: m.get(uid, uid),
+    store = FakeWeChatStore(
+        db_dir=tmp_path,
+        names={"wxid_alice": "Alice Example"},
+        contexts=contexts,
     )
-    monkeypatch.setattr(wechat, "get_contact_names", lambda cache, dec_dir: {"wxid_alice": "Alice Example"})
-    monkeypatch.setattr(wechat, "get_self_username", lambda db_dir, cache, dec_dir: "wxid_self")
 
-    messages, truncated, failures = wechat._collect(fake_app, contexts, 1, 0, None, None, ["telex release", "release"])
+    messages, truncated, failures = wechat._collect(store, contexts, 1, 0, None, None, ["telex release", "release"])
     assert (truncated, failures) == (True, [])
     assert [m["text"] for m in messages] == ["newer telex release"]
 
-    messages, truncated, failures = wechat._collect(fake_app, contexts, 5, 0, None, None, ["telex release", "release"])
+    messages, truncated, failures = wechat._collect(store, contexts, 5, 0, None, None, ["telex release", "release"])
     assert (truncated, failures) == (False, [])
     assert [m["text"] for m in messages] == ["older telex release", "newer telex release"]

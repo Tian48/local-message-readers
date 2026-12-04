@@ -350,9 +350,24 @@ def test_entry_points_keep_stdout_unchanged_with_repo_settings_warning(tmp_path,
     missing_profile = tmp_path / "missing-profile"
     missing_dest = tmp_path / "missing-dest"
 
-    fake_wechat_payload = {"conversations": [{"id": "wxid_fictional", "name": "Fictional"}]}
-    monkeypatch.setattr("readers.wechat.AppContext", lambda: object())
-    monkeypatch.setattr("readers.wechat.list_conversations", lambda app, limit: fake_wechat_payload)
+    import sqlite3
+    from wechat_fakes import FakeWeChatStore
+
+    session_db = tmp_path / "wechat_session.db"
+    with sqlite3.connect(session_db) as sconn:
+        sconn.execute(
+            "CREATE TABLE SessionTable (username TEXT, unread_count INTEGER, summary TEXT, "
+            "last_timestamp INTEGER, last_msg_type INTEGER, last_msg_sender TEXT)"
+        )
+        sconn.execute(
+            "INSERT INTO SessionTable VALUES ('wxid_fictional', 0, 'Hi', 1794276000, 1, 'wxid_fictional')"
+        )
+    wechat_store = FakeWeChatStore(
+        db_dir=tmp_path,
+        session_db=session_db,
+        names={"wxid_fictional": "Fictional"},
+        contexts=[],
+    )
     # A fictional refresh child that fails with a JSON error on stdout; its stderr is set per run below.
     child_stderr = {"text": ""}
     monkeypatch.setattr(
@@ -370,7 +385,7 @@ def test_entry_points_keep_stdout_unchanged_with_repo_settings_warning(tmp_path,
         "teams": lambda: teams_main(
             ["--no-refresh", "--archive-path", str(archive), "--profile-dir", str(missing_profile), "conversations"]
         ),
-        "wechat": lambda: wechat_main(["conversations"]),
+        "wechat": lambda: wechat_main(["conversations"], store_factory=wechat_store.factory),
         "backup": lambda: backup_main(
             ["--archive-path", str(archive), "--dest", str(missing_dest), "--log-path", str(tmp_path / "log.jsonl")]
         ),
@@ -411,4 +426,4 @@ def test_entry_points_keep_stdout_unchanged_with_repo_settings_warning(tmp_path,
         assert str(settings_module.DEFAULT_SETTINGS_PATH) in warn_err
     for name in ("teams", "backup"):
         json.loads(with_warning[name][1])
-    assert json.loads(with_warning["wechat"][1]) == fake_wechat_payload
+    assert json.loads(with_warning["wechat"][1])["conversations"][0]["id"] == "wxid_fictional"

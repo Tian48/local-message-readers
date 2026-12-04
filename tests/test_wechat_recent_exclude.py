@@ -6,10 +6,10 @@ import json
 import sqlite3
 from datetime import datetime
 from pathlib import Path
-from types import SimpleNamespace
 
 import pytest
 from conftest import settings_args
+from wechat_fakes import FakeWeChatStore
 
 from readers import wechat
 
@@ -99,7 +99,7 @@ def _make_wechat_dbs(db_path: Path, session_db_path: Path) -> None:
     sconn.close()
 
 
-def _patch_wechat(monkeypatch: pytest.MonkeyPatch, db_path: Path, session_db_path: Path, tmp_path: Path) -> None:
+def _make_store(db_path: Path, session_db_path: Path, tmp_path: Path) -> FakeWeChatStore:
     names = {
         "12345678@chatroom": "Example Game Group",
         "wxid_alice": "Alice Example",
@@ -129,43 +129,25 @@ def _patch_wechat(monkeypatch: pytest.MonkeyPatch, db_path: Path, session_db_pat
             "is_group": False,
         },
     ]
-
-    class FakeCache:
-        def get(self, key: str) -> str:
-            if "session" in key:
-                return str(session_db_path)
-            return str(db_path)
-
-    fake_app = SimpleNamespace(
-        cache=FakeCache(),
-        decrypted_dir=str(tmp_path),
-        db_dir=str(tmp_path),
-        msg_db_keys=["msg_0.db"],
-        display_name_fn=lambda uid, m: m.get(uid, uid),
+    return FakeWeChatStore(
+        db_dir=tmp_path,
+        session_db=session_db_path,
+        names=names,
+        contexts=contexts,
     )
-    monkeypatch.setattr(wechat, "AppContext", lambda: fake_app)
-    monkeypatch.setattr(wechat, "get_contact_names", lambda cache, dec_dir: names)
-    monkeypatch.setattr(wechat, "get_self_username", lambda db_dir, cache, dec_dir: "wxid_self")
-    monkeypatch.setattr(wechat, "_load_search_contexts_from_db", lambda conn, path, n: contexts)
-    monkeypatch.setattr(
-        wechat,
-        "resolve_chat_context",
-        lambda conv, keys, cache, dec_dir: next((c for c in contexts if c["username"] == conv or c["display_name"] == conv), None),
-    )
-    monkeypatch.setattr(wechat, "_iter_table_contexts", lambda ctx: [ctx])
 
 
 def test_wechat_recent_exclude_unset_and_empty(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
     db_path = tmp_path / "msg_0.db"
     session_db_path = tmp_path / "session.db"
     _make_wechat_dbs(db_path, session_db_path)
-    _patch_wechat(monkeypatch, db_path, session_db_path, tmp_path)
+    store = _make_store(db_path, session_db_path, tmp_path)
 
     for extra in ({}, {"wechat_exclude_conversations": []}):
         sargs = settings_args(tmp_path, **extra)
-        code = wechat.main([*sargs, "recent", "--since", "2026-11-10T10:00:00+08:00"])
+        code = wechat.main([*sargs, "recent", "--since", "2026-11-10T10:00:00+08:00"], store_factory=store.factory)
         assert code == 0
         out = json.loads(capsys.readouterr().out)
         assert out["excluded_messages"] == 0
@@ -174,16 +156,16 @@ def test_wechat_recent_exclude_unset_and_empty(
 
 
 def test_wechat_recent_excludes_before_limit_and_counts_full_range(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
     db_path = tmp_path / "msg_0.db"
     session_db_path = tmp_path / "session.db"
     _make_wechat_dbs(db_path, session_db_path)
-    _patch_wechat(monkeypatch, db_path, session_db_path, tmp_path)
+    store = _make_store(db_path, session_db_path, tmp_path)
 
     # Include an official account id too: it must NOT inflate excluded_messages
     sargs = settings_args(tmp_path, wechat_exclude_conversations=["12345678@chatroom", "gh_0123abcd"])
-    code = wechat.main([*sargs, "recent", "--since", "2026-11-10T10:00:00+08:00", "--limit", "2"])
+    code = wechat.main([*sargs, "recent", "--since", "2026-11-10T10:00:00+08:00", "--limit", "2"], store_factory=store.factory)
     assert code == 0
     out = json.loads(capsys.readouterr().out)
     assert out["excluded_messages"] == 3
@@ -191,7 +173,7 @@ def test_wechat_recent_excludes_before_limit_and_counts_full_range(
     assert [m["id"] for m in out["messages"]] == [10, 11]
 
     # Even with --limit 1 (truncating kept messages), excluded_messages still counts all 3 in range
-    code_trunc = wechat.main([*sargs, "recent", "--since", "2026-11-10T10:00:00+08:00", "--limit", "1"])
+    code_trunc = wechat.main([*sargs, "recent", "--since", "2026-11-10T10:00:00+08:00", "--limit", "1"], store_factory=store.factory)
     assert code_trunc == 0
     out_trunc = json.loads(capsys.readouterr().out)
     assert out_trunc["excluded_messages"] == 3
@@ -200,15 +182,15 @@ def test_wechat_recent_excludes_before_limit_and_counts_full_range(
 
 
 def test_wechat_recent_unknown_excluded_id_is_not_error(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
     db_path = tmp_path / "msg_0.db"
     session_db_path = tmp_path / "session.db"
     _make_wechat_dbs(db_path, session_db_path)
-    _patch_wechat(monkeypatch, db_path, session_db_path, tmp_path)
+    store = _make_store(db_path, session_db_path, tmp_path)
 
     sargs = settings_args(tmp_path, wechat_exclude_conversations=["99999999@chatroom"])
-    code = wechat.main([*sargs, "recent", "--since", "2026-11-10T10:00:00+08:00"])
+    code = wechat.main([*sargs, "recent", "--since", "2026-11-10T10:00:00+08:00"], store_factory=store.factory)
     assert code == 0
     out = json.loads(capsys.readouterr().out)
     assert out["excluded_messages"] == 0
@@ -216,23 +198,23 @@ def test_wechat_recent_unknown_excluded_id_is_not_error(
 
 
 def test_wechat_other_commands_still_return_excluded_conversation(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
     db_path = tmp_path / "msg_0.db"
     session_db_path = tmp_path / "session.db"
     _make_wechat_dbs(db_path, session_db_path)
-    _patch_wechat(monkeypatch, db_path, session_db_path, tmp_path)
+    store = _make_store(db_path, session_db_path, tmp_path)
 
     sargs = settings_args(tmp_path, wechat_exclude_conversations=["12345678@chatroom"])
 
-    assert wechat.main([*sargs, "conversations"]) == 0
+    assert wechat.main([*sargs, "conversations"], store_factory=store.factory) == 0
     out_c = json.loads(capsys.readouterr().out)
     assert any(c["id"] == "12345678@chatroom" for c in out_c["conversations"])
 
-    assert wechat.main([*sargs, "messages", "12345678@chatroom"]) == 0
+    assert wechat.main([*sargs, "messages", "12345678@chatroom"], store_factory=store.factory) == 0
     out_m = json.loads(capsys.readouterr().out)
     assert [m["id"] for m in out_m["messages"]] == [1, 2, 3, 4]
 
-    assert wechat.main([*sargs, "search", "Excluded"]) == 0
+    assert wechat.main([*sargs, "search", "Excluded"], store_factory=store.factory) == 0
     out_s = json.loads(capsys.readouterr().out)
     assert [m["id"] for m in out_s["messages"]] == [2, 3, 4]
