@@ -42,7 +42,8 @@ requires_7z = pytest.mark.skipif(not _has_7z(), reason="7-Zip (7z.exe) not avail
 
 @pytest.fixture(autouse=True)
 def fake_wechat_profile(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setenv("USERPROFILE", str(tmp_path))
+    # run_backup derives the default WeChat locations from the home folder
+    monkeypatch.setattr(Path, "home", classmethod(lambda cls: tmp_path))
     account = tmp_path / "Documents" / "xwechat_files" / "wxid_test" / "db_storage"
     account.mkdir(parents=True)
     (account / "messages.db").write_bytes(b"\x00" * 4096)  # one SQLite page: snapshots reject unaligned .db files
