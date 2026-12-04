@@ -8,7 +8,7 @@ import sys
 from typing import Any
 
 from readers.archive import Archive
-from readers.line.db import format_line_time
+from readers.line.extract import format_line_time
 from readers.line.sync import LineRefreshError, refresh_line
 from readers.refresh import add_refresh_flags, validate_refresh_flags
 from readers.settings import SETTINGS_HELP, get_setting
