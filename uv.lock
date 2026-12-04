@@ -485,7 +485,7 @@ dependencies = [
 
 [[package]]
 name = "local-message-readers"
-version = "0.4.0"
+version = "0.4.1"
 source = { editable = "." }
 dependencies = [
     { name = "ccl-chromium-reader" },
