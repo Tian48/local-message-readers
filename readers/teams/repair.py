@@ -3,7 +3,7 @@
 import re
 from typing import Any
 
-from readers.archive import REPLACEMENT_CHARACTER, Archive, _load_sources
+from readers.archive import REPLACEMENT_CHARACTER, Archive
 
 
 def repair_fffd(archive: Archive, messages: list[dict[str, Any]], write: bool = False) -> dict[str, Any]:
@@ -20,7 +20,7 @@ def repair_fffd(archive: Archive, messages: list[dict[str, Any]], write: bool = 
     for row in candidates:
         old = row["text"]
         key = (row["conversation_id"], row["id"])
-        if _load_sources(row["sources"]) != ["cache"]:
+        if row["sources"] != ["cache"]:
             skipped["sources_not_cache_only"] += 1
         elif key not in fresh:
             skipped["not_in_cache"] += 1
