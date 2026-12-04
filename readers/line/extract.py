@@ -1,11 +1,11 @@
-"""Read and normalize LINE 26.6 messages from an open decrypted database connection."""
+"""Single-pass LINE 26.6 schema extraction and normalization."""
 
 from __future__ import annotations
 
 import json
+from dataclasses import dataclass
+from datetime import datetime
 from typing import Any
-
-from readers.line.db import _existing_tables, _ts_ms_to_iso_and_sec
 
 _CONTENT_TYPE_NAMES: dict[int, str] = {
     0: "text",
@@ -22,6 +22,37 @@ _CONTENT_TYPE_NAMES: dict[int, str] = {
 }
 
 
+@dataclass
+class LineSnapshotData:
+    """Normalized conversations, messages, and per-item failures extracted from one LINE snapshot."""
+
+    conversations: list[dict[str, Any]]
+    messages: list[dict[str, Any]]
+    failures: list[str]
+    unavailable_conversations: set[str]
+
+
+def format_line_time(timestamp: float) -> str:
+    """Format an epoch-seconds timestamp as local ISO 8601 with millisecond precision."""
+    return datetime.fromtimestamp(timestamp).astimezone().isoformat(timespec="milliseconds")
+
+
+def ts_ms_to_iso_and_sec(ts_ms: int | float | None) -> tuple[str, float]:
+    """Convert millisecond epoch time to (local ISO 8601 string, seconds float)."""
+    if ts_ms is None or ts_ms <= 0:
+        return "", 0.0
+    ts_sec = float(ts_ms) / 1000.0
+    return format_line_time(ts_sec), ts_sec
+
+
+def _existing_tables(conn: Any) -> set[str]:
+    return {r["name"] for r in conn.execute("SELECT name FROM sqlite_master WHERE type = 'table'")}
+
+
+def _table_columns(conn: Any, table: str) -> set[str]:
+    return {r["name"] for r in conn.execute(f"PRAGMA table_info({table})")}
+
+
 def _read_self_id(conn: Any, tables: set[str]) -> str | None:
     if "_profile" not in tables:
         return None
@@ -32,33 +63,44 @@ def _read_self_id(conn: Any, tables: set[str]) -> str | None:
     return str(mid) if mid else None
 
 
-def _load_sender_names(conn: Any, tables: set[str]) -> dict[str, str]:
-    names: dict[str, str] = {}
+def _load_contacts_and_senders(
+    conn: Any,
+    tables: set[str],
+) -> tuple[dict[str, tuple[str | None, bool]], dict[str, str]]:
+    """Query _contact once for both conversation classification and sender-name resolution."""
+    contacts: dict[str, tuple[str | None, bool]] = {}
+    sender_names: dict[str, str] = {}
     if "_contact" in tables:
-        for r in conn.execute("SELECT _mid, _displayName, _displayNameOverridden FROM _contact"):
+        contact_cols = _table_columns(conn, "_contact")
+        user_type_expr = "_userType" if "_userType" in contact_cols else "0 AS _userType"
+        for r in conn.execute(
+            f"SELECT _mid, _displayName, _displayNameOverridden, {user_type_expr} FROM _contact",
+        ):
             mid = r["_mid"]
             display = r["_displayNameOverridden"] or r["_displayName"]
+            is_official = r["_userType"] == 2
+            contacts[mid] = (display, is_official)
             if mid and display:
-                names[str(mid)] = str(display)
+                sender_names[str(mid)] = str(display)
     if "_squareMember" in tables:
         for r in conn.execute("SELECT _squareMemberMid, _displayName FROM _squareMember"):
             mid = r["_squareMemberMid"]
             display = r["_displayName"]
             if mid and display:
-                names.setdefault(str(mid), str(display))
+                sender_names.setdefault(str(mid), str(display))
     if "_profile" in tables:
         for r in conn.execute("SELECT _mid, _displayName FROM _profile"):
             mid = r["_mid"]
             display = r["_displayName"]
             if mid and display:
-                names.setdefault(str(mid), str(display))
-    return names
+                sender_names.setdefault(str(mid), str(display))
+    return contacts, sender_names
 
 
 def _read_thread_parents(conn: Any, tables: set[str]) -> dict[str, str]:
     if "_squareThread" not in tables:
         return {}
-    parents = {}
+    parents: dict[str, str] = {}
     for row in conn.execute("SELECT _threadMid, _chatMid FROM _squareThread"):
         thread_id, parent_id = row["_threadMid"], row["_chatMid"]
         if not thread_id or not parent_id:
@@ -101,15 +143,15 @@ def _normalize_content(
     return msg_type, raw or f"[{msg_type}]", []
 
 
-def read_messages(conn: Any) -> tuple[list[dict[str, Any]], list[str], set[str]]:
-    """Read and normalize LINE 26.6 messages, attaching OpenChat thread replies to their parent conversation."""
-    tables = _existing_tables(conn)
+def _extract_messages(
+    conn: Any,
+    tables: set[str],
+    self_id: str | None,
+    sender_names: dict[str, str],
+    thread_parents: dict[str, str],
+) -> tuple[list[dict[str, Any]], list[str], set[str]]:
     if "_message" not in tables:
         raise ValueError("LINE database is missing the _message table")
-
-    self_id = _read_self_id(conn, tables)
-    sender_names = _load_sender_names(conn, tables)
-    thread_parents = _read_thread_parents(conn, tables)
 
     messages: list[dict[str, Any]] = []
     failures: list[str] = []
@@ -142,7 +184,7 @@ def read_messages(conn: Any) -> tuple[list[dict[str, Any]], list[str], set[str]]
             created_ms = r["_createdTime"]
             if not isinstance(created_ms, (int, float)) or created_ms <= 0 or int(created_ms) != created_ms:
                 raise ValueError("expected a positive whole number of creation milliseconds")
-            time_iso, ts_sec = _ts_ms_to_iso_and_sec(created_ms)
+            time_iso, ts_sec = ts_ms_to_iso_and_sec(created_ms)
         except (TypeError, ValueError, OverflowError, OSError) as exc:
             failures.append(f"LINE message {mid} in conversation {conversation_id}: {exc}")
             unavailable_conversations.add(conversation_id)
@@ -169,3 +211,85 @@ def read_messages(conn: Any) -> tuple[list[dict[str, Any]], list[str], set[str]]
             msg["thread_id"] = thread_id
         messages.append(msg)
     return messages, failures, unavailable_conversations
+
+
+def _extract_conversations(
+    conn: Any,
+    tables: set[str],
+    contacts: dict[str, tuple[str | None, bool]],
+    thread_ids: set[str],
+) -> list[dict[str, Any]]:
+    groups = (
+        {r["_chatMid"]: r["_chatName"] for r in conn.execute("SELECT _chatMid, _chatName FROM _groupChat")}
+        if "_groupChat" in tables
+        else {}
+    )
+    squares = (
+        {r["_squareChatMid"]: r["_name"] for r in conn.execute("SELECT _squareChatMid, _name FROM _squareChat")}
+        if "_squareChat" in tables
+        else {}
+    )
+    rooms = (
+        {r["_mid"] for r in conn.execute("SELECT _mid FROM _room")}
+        if "_room" in tables
+        else set()
+    )
+
+    conversations: list[dict[str, Any]] = []
+    for r in conn.execute("SELECT _id, _lastUpdatedTime FROM _chat"):
+        cid = r["_id"]
+        if not cid:
+            raise ValueError("LINE chat row is missing its conversation id")
+        if cid in thread_ids:
+            continue
+
+        if cid in groups:
+            name = groups[cid] or cid
+            is_group = True
+            is_official = False
+        elif cid in squares:
+            name = squares[cid] or cid
+            is_group = True
+            is_official = False
+        elif cid in rooms:
+            name = "Multi-person chat"
+            is_group = True
+            is_official = False
+        elif cid in contacts:
+            cname, is_official = contacts[cid]
+            name = cname or cid
+            is_group = False
+        else:
+            name = cid
+            is_group = True
+            is_official = False
+
+        last_time, last_ts = ts_ms_to_iso_and_sec(r["_lastUpdatedTime"])
+        conversations.append(
+            {
+                "id": cid,
+                "name": name,
+                "is_group": is_group,
+                "is_official": is_official,
+                "unread": None,
+                "last_time": last_time,
+                "last_timestamp": last_ts,
+            }
+        )
+    return conversations
+
+
+def read_line_data(conn: Any) -> LineSnapshotData:
+    """Read and normalize LINE 26.6 conversations and messages in one consistent pass."""
+    tables = _existing_tables(conn)
+    thread_parents = _read_thread_parents(conn, tables)
+    contacts, sender_names = _load_contacts_and_senders(conn, tables)
+    self_id = _read_self_id(conn, tables)
+    messages, failures, unavailable = _extract_messages(conn, tables, self_id, sender_names, thread_parents)
+    conversations = _extract_conversations(conn, tables, contacts, set(thread_parents))
+    return LineSnapshotData(
+        conversations=conversations,
+        messages=messages,
+        failures=failures,
+        unavailable_conversations=unavailable,
+    )

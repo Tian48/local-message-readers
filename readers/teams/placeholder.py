@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from readers.archive import Archive, _load_sources
+from readers.archive import Archive
 
 
 def clean_placeholder_messages(archive: Archive, write: bool = False) -> dict[str, Any]:
@@ -16,7 +16,7 @@ def clean_placeholder_messages(archive: Archive, write: bool = False) -> dict[st
     candidates: list[str] = []
     skipped_cids: list[str] = []
     for row in archive.placeholder_candidates("teams"):
-        if _load_sources(row["sources"]) == ["cache"]:
+        if row["sources"] == ["cache"]:
             candidates.append(row["conversation_id"])
         else:
             skipped_cids.append(row["conversation_id"])

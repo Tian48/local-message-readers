@@ -14,7 +14,7 @@ from readers.archive_cli import (
     execute_archive_query,
     validate_query_args,
 )
-from readers.line.db import format_line_time
+from readers.line.extract import format_line_time
 from readers.line.sync import LineRefreshError, refresh_line
 from readers.refresh import validate_refresh_flags
 from readers.settings import get_setting
