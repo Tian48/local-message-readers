@@ -4,6 +4,18 @@ Each release's notes on GitHub are this file's section for that version. `script
 
 ## [Unreleased]
 
+## [0.4.1] - 2026-12-04
+
+### Fixes
+
+- **A minute-only end bound covers the whole minute.** `--end "2026-01-01 09:30"` now includes 09:30:00 through 09:30:59, as a date-only end bound covers the whole day. Before, it stopped at 09:30:00. Non-zero-padded input such as `2026-1-1 9:30`, which was never a documented format, is now rejected (ADR-0010, #49).
+- **WeChat no longer touches the upstream wechat-cli shared cache at exit.** The reader now leaves wechat-cli's cache settings pointing at its own deleted temp folder, so the atexit write that wechat-cli registers no longer overwrites `%TEMP%\wechat_cli_cache\_mtimes.json` (#43).
+- **`line-reader recent --help` describes `--since` correctly again.** It is exclusive (strictly after `--since`), and `--limit` is a page size that keeps messages tied at the page boundary (#37).
+
+### Internal
+
+- Restructured with no change to command output or archive contents: one shared Archive query CLI for Teams and LINE (`readers/archive_cli.py`, #37); archive merge-conflict rules, where a differing `thread_id` now also counts as a conflict (#39); Teams official-export streaming and 1:1 resolution (`readers/teams/export_stream.py`, #41); a WeChat store seam with unified download path safety (`readers/wechat_store.py`, #43); single-pass LINE schema extraction (`readers/line/extract.py`, #45); and backup orchestration that reads no environment variables (#47).
+
 ## [0.4.0] - 2026-12-02
 
 - **LINE reader (`line-reader`)**: added `conversations`, `messages`, `search`, and `recent` over LINE Desktop 26.6's encrypted local `.edb` database into the shared cumulative archive (`channel="line"`, `source="local"`), with per-run temp snapshot cleanup, DPAPI-encrypted key caching and single-rescan fallback, OpenChat sub-talks as conversations and OpenChat thread replies attached to their parent room with `thread_id`, official-account filtering (`line_include_official_conversations` allow list), `recent` exclusion (`line_exclude_conversations`, `excluded_messages`), and `[smoke] line` real-data smoke test (#25, #28, #29, #30, #31, #32, #33, #34).
