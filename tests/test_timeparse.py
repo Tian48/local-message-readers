@@ -29,6 +29,13 @@ def test_date_only_end_bound_covers_the_whole_day():
     assert 86399 < end - start < 86400
 
 
+def test_minute_only_end_bound_covers_the_whole_minute():
+    start = parse_time_bound("2026-01-01 09:30", is_end=False)
+    end = parse_time_bound("2026-01-01 09:30", is_end=True)
+    assert start == datetime(2026, 1, 1, 9, 30, 0).astimezone().timestamp()
+    assert end == datetime(2026, 1, 1, 9, 30, 59, 999999).astimezone().timestamp()
+
+
 def test_output_time_round_trips_as_input():
     ts = 1767229200
     assert parse_time_bound(_iso(ts)) == ts

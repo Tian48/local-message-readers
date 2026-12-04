@@ -14,12 +14,114 @@ from collections.abc import Collection, Sequence
 from contextlib import closing
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any
+from typing import Any, NamedTuple
 
 from readers.settings import get_path_setting
 from readers.timeparse import parse_time_bound
 
 REPLACEMENT_CHARACTER = "\ufffd"
+
+_CONFLICT_TEXT_COLS = ("text", "type", "files", "quoted", "thread_id")
+_CONFLICT_BOOL_COLS = ("deleted", "edited")
+_MSG_BASE_COLS = (
+    "id, conversation_id, time, timestamp, sender_id, sender, "
+    "is_self, type, text, version, deleted, edited, files, attachments, quoted, thread_id"
+)
+
+
+class _StagedMessage(NamedTuple):
+    channel: str
+    conversation_id: str
+    id: str
+    time: str
+    timestamp: float
+    sender_id: str
+    sender: str
+    is_self: int
+    type: str
+    text: str
+    version: float
+    deleted: int
+    edited: int
+    files: str
+    quoted: str | None
+    source: str
+    seen_this_import: int
+    attachments: str
+    thread_id: str | None
+
+
+def _row_field(row: Any, name: str) -> Any:
+    return getattr(row, name) if isinstance(row, _StagedMessage) else row[name]
+
+
+def _messages_differ(a: Any, b: Any) -> bool:
+    """Return True if two same-version messages differ in any conflict-relevant content field."""
+    return any((_row_field(a, col) or "") != (_row_field(b, col) or "") for col in _CONFLICT_TEXT_COLS) or any(
+        _row_field(a, col) != _row_field(b, col) for col in _CONFLICT_BOOL_COLS
+    )
+
+
+def _record_version_conflict(
+    conversation_id: str,
+    message_id: str,
+    version: float,
+    failures: list[str] | None,
+    stats: dict[str, int] | None,
+) -> None:
+    if failures is not None:
+        failures.append(
+            f"Version conflict (cannot be ordered): conversation_id='{conversation_id}', "
+            f"message_id='{message_id}', version={version}: content differs, keeping current state"
+        )
+    if stats is not None:
+        stats["unorderable_conflicts"] = stats.get("unorderable_conflicts", 0) + 1
+
+
+def _is_same_single_source(dst_sources_raw: str | None, src_sources: list[str]) -> bool:
+    return len(src_sources) == 1 and _load_sources(dst_sources_raw) == src_sources
+
+
+def _parse_time_range(start: str | float | None, end: str | float | None) -> tuple[float | None, float | None]:
+    start_ts = parse_time_bound(start, is_end=False)
+    end_ts = parse_time_bound(end, is_end=True)
+    if start_ts is not None and end_ts is not None and start_ts > end_ts:
+        raise ValueError("start must not be later than end")
+    return start_ts, end_ts
+
+
+def _recompute_conversation_last_message(
+    conn: sqlite3.Connection,
+    channel: str,
+    conversation_ids: Collection[str],
+    *,
+    clear_when_empty: bool = False,
+) -> None:
+    """Recompute last_message_time/timestamp for the given conversations in set-based statements (never row by row)."""
+    ids_json = json.dumps(list(conversation_ids))
+    conn.execute(
+        """
+        UPDATE conversations
+        SET (last_message_time, last_message_timestamp) = (
+            SELECT m.time, m.timestamp FROM messages m
+            WHERE m.channel = conversations.channel AND m.conversation_id = conversations.id
+            ORDER BY m.timestamp DESC, m.id DESC LIMIT 1
+        )
+        WHERE channel = ? AND id IN (SELECT value FROM json_each(?))
+          AND EXISTS (SELECT 1 FROM messages m WHERE m.channel = conversations.channel AND m.conversation_id = conversations.id)
+        """,
+        (channel, ids_json),
+    )
+    if clear_when_empty:
+        conn.execute(
+            """
+            UPDATE conversations
+            SET last_message_time = '', last_message_timestamp = 0
+            WHERE channel = ? AND id IN (SELECT value FROM json_each(?))
+              AND NOT EXISTS (SELECT 1 FROM messages m WHERE m.channel = conversations.channel AND m.conversation_id = conversations.id)
+            """,
+            (channel, ids_json),
+        )
 
 
 def _load_sources(raw: str | None) -> list[str]:
@@ -218,7 +320,7 @@ class Archive:
                 "SELECT conversation_id, id, text, sources FROM messages WHERE channel = ? AND instr(text, ?) > 0",
                 (channel, REPLACEMENT_CHARACTER),
             ).fetchall()
-            return [dict(row) for row in rows]
+            return [{**dict(row), "sources": _load_sources(row["sources"])} for row in rows]
 
     def system_messages(self, channel: str) -> list[dict[str, Any]]:
         with closing(self._connect()) as conn:
@@ -229,13 +331,13 @@ class Archive:
             return [dict(row) for row in rows]
 
     def placeholder_candidates(self, channel: str, message_id: str = "-1") -> list[dict[str, Any]]:
-        """Return conversation_id and sources for archived messages matching the placeholder id."""
+        """Return conversation_id and parsed sources for archived messages matching the placeholder id."""
         with closing(self._connect()) as conn:
             rows = conn.execute(
                 "SELECT conversation_id, sources FROM messages WHERE channel = ? AND id = ? ORDER BY conversation_id",
                 (channel, message_id),
             ).fetchall()
-            return [dict(row) for row in rows]
+            return [{"conversation_id": row["conversation_id"], "sources": _load_sources(row["sources"])} for row in rows]
 
     def delete_placeholder_messages(
         self,
@@ -264,28 +366,7 @@ class Archive:
                     "DELETE FROM cache_messages WHERE channel = ? AND conversation_id = ? AND id = ?",
                     key,
                 )
-                conn.execute(
-                    """
-                    UPDATE conversations
-                    SET (last_message_time, last_message_timestamp) = (
-                        SELECT m.time, m.timestamp FROM messages m
-                        WHERE m.channel = conversations.channel AND m.conversation_id = conversations.id
-                        ORDER BY m.timestamp DESC, m.id DESC LIMIT 1
-                    )
-                    WHERE channel = ? AND id = ?
-                      AND EXISTS (SELECT 1 FROM messages m WHERE m.channel = conversations.channel AND m.conversation_id = conversations.id)
-                    """,
-                    (channel, conversation_id),
-                )
-                conn.execute(
-                    """
-                    UPDATE conversations
-                    SET last_message_time = '', last_message_timestamp = 0
-                    WHERE channel = ? AND id = ?
-                      AND NOT EXISTS (SELECT 1 FROM messages m WHERE m.channel = conversations.channel AND m.conversation_id = conversations.id)
-                    """,
-                    (channel, conversation_id),
-                )
+            _recompute_conversation_last_message(conn, channel, conversation_ids, clear_when_empty=True)
         return len(conversation_ids)
 
     def repair_texts(
@@ -828,11 +909,7 @@ class Archive:
                 firsts = [x for x in (d["first_seen"], s["first_seen"]) if x]
                 lasts = [x for x in (d["last_seen"], s["last_seen"]) if x]
                 sv, dv = float(s["version"] or 0), float(d["version"] or 0)
-                source_sources = _load_sources(s["sources"])
-                same_source = conn.execute(
-                    f"SELECT {_SAME_SOURCE_ONLY_SQL} FROM (SELECT ? AS sources) m, (SELECT ? AS source) s",
-                    (d["sources"], source_sources[0] if len(source_sources) == 1 else None),
-                ).fetchone()[0]
+                same_source = _is_same_single_source(d["sources"], _load_sources(s["sources"]))
                 if sv > dv or (sv == dv and same_source):
                     sets = ", ".join(f"{c} = ?" for c in content_cols)
                     content = [s[c] for c in content_cols]
@@ -843,16 +920,8 @@ class Archive:
                     same_files = s["files"] == d["files"]
                     # The retained target is the base; only fill its missing links from source.
                     content = [_merge_attachments(s["attachments"], d["attachments"]) if same_files else d["attachments"]]
-                    differs = any(
-                        (s[c] or "") != (d[c] or "") for c in ("text", "type", "files", "quoted")
-                    ) or s["deleted"] != d["deleted"] or s["edited"] != d["edited"]
-                    if sv == dv and differs:
-                        if failures is not None:
-                            failures.append(
-                                f"Version conflict (cannot be ordered): conversation_id='{target_id}', message_id='{s['id']}', version={sv}: content differs, keeping current state"
-                            )
-                        if stats is not None:
-                            stats["unorderable_conflicts"] = stats.get("unorderable_conflicts", 0) + 1
+                    if sv == dv and _messages_differ(s, d):
+                        _record_version_conflict(target_id, s["id"], sv, failures, stats)
                 conn.execute(
                     f"UPDATE messages SET {sets}, sources = ?, first_seen = ?, last_seen = ? "
                     "WHERE channel = ? AND conversation_id = ? AND id = ?",
@@ -903,19 +972,7 @@ class Archive:
             conn.execute(
                 "DELETE FROM cache_messages WHERE channel = ? AND conversation_id = ?", (channel, source_id)
             )
-            conn.execute(
-                """
-                UPDATE conversations
-                SET (last_message_time, last_message_timestamp) = (
-                    SELECT m.time, m.timestamp FROM messages m
-                    WHERE m.channel = conversations.channel AND m.conversation_id = conversations.id
-                    ORDER BY m.timestamp DESC, m.id DESC LIMIT 1
-                )
-                WHERE channel = ? AND id = ?
-                  AND EXISTS (SELECT 1 FROM messages m WHERE m.channel = conversations.channel AND m.conversation_id = conversations.id)
-                """,
-                (channel, target_id),
-            )
+            _recompute_conversation_last_message(conn, channel, (target_id,))
             conn.execute("DELETE FROM conversations WHERE channel = ? AND id = ?", (channel, source_id))
             conn.execute(
                 "UPDATE conversation_aliases SET conversation_id = ? WHERE channel = ? AND conversation_id = ?",
@@ -1083,8 +1140,8 @@ class Archive:
             return 0
 
         now_iso = datetime.now(UTC).isoformat(timespec="seconds")
-        stage_rows = []
-        batch_seen: dict[tuple[str, str], tuple[Any, ...]] = {}
+        stage_rows: list[_StagedMessage] = []
+        batch_seen: dict[tuple[str, str], _StagedMessage] = {}
         batch_conflicts: set[tuple[str, str]] = set()
 
         for m in messages:
@@ -1108,7 +1165,7 @@ class Archive:
             thread_id = str(thread_id_val) if thread_id_val is not None and str(thread_id_val) != "" else None
             already_seen = int(seen_this_import is not None and (cid, mid) in seen_this_import)
 
-            row = (
+            row = _StagedMessage(
                 channel, cid, mid, time_str, ts, sender_id, sender,
                 is_self, msg_type, text, version, deleted, edited,
                 files_json, quoted_json, source, already_seen, attachments_json, thread_id,
@@ -1118,22 +1175,12 @@ class Archive:
             # Same (conversation, id) and same version but different content within the batch: cannot be ordered; keep the first and report
             key = (cid, mid)
             first = batch_seen.setdefault(key, row)
-            if first is not row and version > first[10]:
+            if first is not row and version > first.version:
                 batch_seen[key] = row
-            elif first is not row and first[10] == version and key not in batch_conflicts:
-                differs = (
-                    any(first[i] != row[i] for i in (8, 9, 11, 12, 13))
-                    or (first[14] or "") != (row[14] or "")
-                    or (first[18] or "") != (row[18] or "")
-                )
-                if differs:
+            elif first is not row and first.version == version and key not in batch_conflicts:
+                if _messages_differ(first, row):
                     batch_conflicts.add(key)
-                    if failures is not None:
-                        failures.append(
-                            f"Version conflict (cannot be ordered): conversation_id='{cid}', message_id='{mid}', version={version}: content differs, keeping current state"
-                        )
-                    if stats is not None:
-                        stats["unorderable_conflicts"] = stats.get("unorderable_conflicts", 0) + 1
+                    _record_version_conflict(cid, mid, version, failures, stats)
 
         if seen_this_import is not None:
             seen_this_import.update(batch_seen)
@@ -1211,13 +1258,7 @@ class Archive:
                 )
             """).fetchall()
             for crow in conflict_rows:
-                c_cid, c_mid, c_sver = crow[0], crow[1], crow[2]
-                if failures is not None:
-                    failures.append(
-                        f"Version conflict (cannot be ordered): conversation_id='{c_cid}', message_id='{c_mid}', version={c_sver}: content differs, keeping current state"
-                    )
-            if stats is not None:
-                stats["unorderable_conflicts"] = stats.get("unorderable_conflicts", 0) + len(conflict_rows)
+                _record_version_conflict(crow[0], crow[1], crow[2], failures, stats)
 
             # 1. Insert new messages into the messages table
             conn.execute("""
@@ -1360,15 +1401,8 @@ class Archive:
                 GROUP BY s.channel, s.conversation_id
             """, (now_iso, now_iso if source == "cache" else None))
 
-            conn.execute("""
-                UPDATE conversations
-                SET (last_message_time, last_message_timestamp) = (
-                    SELECT m.time, m.timestamp FROM messages m
-                    WHERE m.channel = conversations.channel AND m.conversation_id = conversations.id
-                    ORDER BY m.timestamp DESC, m.id DESC LIMIT 1
-                )
-                WHERE channel = ? AND id IN (SELECT DISTINCT conversation_id FROM _stage_messages)
-            """, (channel,))
+            staged_cids = [r[0] for r in conn.execute("SELECT DISTINCT conversation_id FROM _stage_messages").fetchall()]
+            _recompute_conversation_last_message(conn, channel, staged_cids)
 
             conn.execute("DELETE FROM _stage_messages")
             conn.commit()
@@ -1395,17 +1429,14 @@ class Archive:
         table = "cache_messages" if source == "cache" else "messages"
         has_sources = table == "messages"
 
-        select_cols = "id, conversation_id, time, timestamp, sender_id, sender, is_self, type, text, version, deleted, edited, files, attachments, quoted, thread_id"
+        select_cols = _MSG_BASE_COLS
         if has_sources:
             select_cols += ", sources"
 
         query = f"SELECT {select_cols} FROM {table} WHERE channel = ? AND conversation_id = ?"
         params: list[Any] = [channel, conversation_id]
 
-        start_ts = parse_time_bound(start, is_end=False)
-        end_ts = parse_time_bound(end, is_end=True)
-        if start_ts is not None and end_ts is not None and start_ts > end_ts:
-            raise ValueError("start must not be later than end")
+        start_ts, end_ts = _parse_time_range(start, end)
 
         if start_ts is not None:
             query += " AND timestamp >= ?"
@@ -1529,10 +1560,7 @@ class Archive:
         query += _omit_conversations_sql("m.conversation_id", omit_conversations)
         params.extend(omit_conversations)
 
-        start_ts = parse_time_bound(start, is_end=False)
-        end_ts = parse_time_bound(end, is_end=True)
-        if start_ts is not None and end_ts is not None and start_ts > end_ts:
-            raise ValueError("start must not be later than end")
+        start_ts, end_ts = _parse_time_range(start, end)
 
         if start_ts is not None:
             query += " AND m.timestamp >= ?"

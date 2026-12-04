@@ -14,7 +14,7 @@ FORMATS_HELP = "YYYY-MM-DD [HH:MM[:SS]] (machine-local time), or ISO 8601 with a
 
 
 def parse_time_bound(val: str | float | None, is_end: bool = False) -> float | None:
-    """Return epoch seconds, or None for an empty value. A date-only end bound means the end of that day."""
+    """Return epoch seconds, or None for an empty value. A date-only end bound means the end of that day; a minute-only one, the end of that minute."""
     if val is None or val == "":
         return None
     if isinstance(val, (int, float)):
@@ -32,6 +32,9 @@ def parse_time_bound(val: str | float | None, is_end: bool = False) -> float | N
     # YYYY-MM-DD
     if len(s) == 10 and s[4] == "-" and s[7] == "-":
         s = f"{s} 23:59:59.999999" if is_end else f"{s} 00:00:00"
+    # YYYY-MM-DD HH:MM (with space or 'T')
+    elif len(s) == 16 and s[4] == "-" and s[7] == "-" and s[10] in (" ", "T") and s[13] == ":":
+        s = f"{s}:59.999999" if is_end else f"{s}:00"
 
     try:
         dt = datetime.fromisoformat(s)
@@ -40,15 +43,6 @@ def parse_time_bound(val: str | float | None, is_end: bool = False) -> float | N
         return dt.timestamp()
     except ValueError:
         pass
-
-    for fmt in ("%Y-%m-%d %H:%M:%S", "%Y-%m-%d %H:%M"):
-        try:
-            dt = datetime.strptime(s, fmt).astimezone()
-            if is_end and fmt == "%Y-%m-%d %H:%M":
-                dt = dt.replace(second=59, microsecond=999999)
-            return dt.timestamp()
-        except ValueError:
-            pass
 
     raise ValueError(f"Invalid time format: '{val}'. Supported: YYYY-MM-DD / YYYY-MM-DD HH:MM / YYYY-MM-DD HH:MM:SS or an ISO timestamp")
 

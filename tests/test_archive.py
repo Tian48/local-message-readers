@@ -1416,3 +1416,56 @@ def test_archive_migrates_existing_messages_for_thread_id_without_data_loss(tmp_
     assert line_msgs[0]["thread_id"] == "t_1"
 
 
+def test_merge_conversation_into_detects_thread_id_version_conflict(tmp_path: Path) -> None:
+    archive = Archive(db_path=tmp_path / "archive.db")
+    base = {
+        "id": "m_thread",
+        "timestamp": 2000.0,
+        "time": "2026-11-01T00:00:00+00:00",
+        "text": "Same body",
+        "version": 2000.0,
+    }
+    archive.ingest_messages("line", [{**base, "conversation_id": "dst", "thread_id": "t_dst"}], source="local")
+    archive.ingest_messages("line", [{**base, "conversation_id": "src", "thread_id": "t_src"}], source="export")
+
+    failures: list[str] = []
+    stats: dict[str, int] = {}
+    archive.merge_conversation_into("line", "src", "dst", failures=failures, stats=stats)
+
+    assert stats["unorderable_conflicts"] == 1
+    assert len(failures) == 1
+    assert "Version conflict" in failures[0]
+    msgs, _ = archive.query_messages(channel="line", conversation_id="dst")
+    assert [(m["id"], m.get("thread_id")) for m in msgs] == [("m_thread", "t_dst")]
+
+
+def test_fffd_and_placeholder_candidates_return_parsed_sources(tmp_path: Path) -> None:
+    archive = Archive(db_path=tmp_path / "archive.db")
+    archive.ingest_messages(
+        "teams",
+        [
+            {
+                "conversation_id": "c1",
+                "id": "m_fffd",
+                "timestamp": 1000.0,
+                "time": "2026-11-01T00:00:00+00:00",
+                "text": "broken \ufffd text",
+            },
+            {
+                "conversation_id": "c1",
+                "id": "-1",
+                "timestamp": 1001.0,
+                "time": "2026-11-01T00:00:01+00:00",
+                "text": "placeholder",
+            },
+        ],
+        source="cache",
+    )
+
+    fffd = archive.fffd_candidates("teams")
+    assert len(fffd) == 1
+    assert fffd[0]["sources"] == ["cache"]
+
+    placeholders = archive.placeholder_candidates("teams")
+    assert len(placeholders) == 1
+    assert placeholders[0]["sources"] == ["cache"]

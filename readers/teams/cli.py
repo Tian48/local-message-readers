@@ -13,16 +13,23 @@ from pathlib import Path
 from typing import Any
 
 from readers.archive import Archive, get_default_archive_path
+from readers.archive_cli import (
+    ARCHIVE_QUERY_COMMANDS,
+    add_archive_common_flags,
+    add_archive_query_subcommands,
+    execute_archive_query,
+    validate_pagination as validate_pagination,
+    validate_query_args,
+)
 from readers.backup import BACKUP_STALE_AFTER as BACKUP_STALE_AFTER
 from readers.backup import get_default_log_path, read_backup_status
 from readers.refresh import (
     RefreshOutcome,
-    add_refresh_flags,
     profile_key,
     run_refresh,
     validate_refresh_flags,
 )
-from readers.settings import SETTINGS_HELP, get_setting
+from readers.settings import get_setting
 from readers.settings import configure as configure_settings
 from readers.teams.download import download_message
 from readers.teams.export import import_export
@@ -30,7 +37,6 @@ from readers.teams.placeholder import clean_placeholder_messages
 from readers.teams.reconcile import reconcile_export
 from readers.teams.repair import repair_fffd
 from readers.teams.system_text import migrate_system_text
-from readers.timeparse import FORMATS_HELP
 from readers.teams.snapshot import (
     get_tfl_profile_dir,
     ingest_cache,
@@ -123,58 +129,18 @@ def resolve_conversation_for_query(
 def _parser() -> argparse.ArgumentParser:
     # Options shared by subcommands: default=argparse.SUPPRESS keeps a subcommand that omits them from overriding values already parsed by the main command line
     sub_common = argparse.ArgumentParser(add_help=False)
-    sub_common.add_argument("--archive-path", default=argparse.SUPPRESS, help="Path of the archive SQLite file")
-    add_refresh_flags(sub_common, suppress_defaults=True)
+    add_archive_common_flags(sub_common, suppress_defaults=True)
     sub_common.add_argument("--profile-dir", default=argparse.SUPPRESS, help="Teams personal profile path (takes precedence over the settings file)")
-    sub_common.add_argument("--settings", default=argparse.SUPPRESS, help=SETTINGS_HELP)
 
     p = argparse.ArgumentParser(
         prog="teams-reader",
         description="Read the local Teams personal client read-only; JSON output goes to stdout",
     )
-    p.add_argument("--archive-path", default=None, help="Path of the archive SQLite file")
-    add_refresh_flags(p, suppress_defaults=False)
+    add_archive_common_flags(p, suppress_defaults=False)
     p.add_argument("--profile-dir", default=None, help="Teams personal profile path (takes precedence over the settings file)")
-    p.add_argument("--settings", default=None, help=SETTINGS_HELP)
 
     sub = p.add_subparsers(dest="cmd", required=True)
-
-    c = sub.add_parser(
-        "conversations",
-        parents=[sub_common],
-        help="List conversations by last message time",
-    )
-    c.add_argument("--limit", type=int, default=20, help="Maximum number of results (default 20)")
-
-    m = sub.add_parser(
-        "messages",
-        parents=[sub_common],
-        help="Get the messages of one conversation (newest N results, returned oldest to newest)",
-    )
-    m.add_argument("conversation", help="Display name or id")
-    m.add_argument("--limit", type=int, default=50, help="Maximum number of newest results to keep, returned oldest to newest (default 50)")
-    m.add_argument("--offset", type=int, default=0, help="Number of results to skip (default 0)")
-    m.add_argument("--start", default="", help=f"Start time: {FORMATS_HELP}")
-    m.add_argument("--end", default="", help=f"End time: {FORMATS_HELP}")
-
-    s = sub.add_parser(
-        "search",
-        parents=[sub_common],
-        help="Search message content by one or more keywords (OR; newest N results, returned oldest to newest)",
-    )
-    s.add_argument("keywords", nargs="+", metavar="keyword", help="One or more search keywords (OR)")
-    s.add_argument("--conversation", default="", help="Search only this conversation (display name or id)")
-    s.add_argument("--limit", type=int, default=20, help="Maximum number of newest results to keep, returned oldest to newest (default 20)")
-    s.add_argument("--start", default="", help=f"Start time: {FORMATS_HELP}")
-    s.add_argument("--end", default="", help=f"End time: {FORMATS_HELP}")
-
-    r = sub.add_parser(
-        "recent",
-        parents=[sub_common],
-        help="Messages from all conversations after a given time (oldest first)",
-    )
-    r.add_argument("--since", required=True, help=f"The time you last read up to: {FORMATS_HELP}; passing back the last message's `time` is immune to time zone changes. Inclusive")
-    r.add_argument("--limit", type=int, default=100, help="Maximum number of results (default 100)")
+    add_archive_query_subcommands(sub, parents=[sub_common])
 
     d = sub.add_parser("download", parents=[sub_common], help="Download a message's attachments")
     d.add_argument("message_id", help="Message id")
@@ -216,36 +182,6 @@ def _parser() -> argparse.ArgumentParser:
     return p
 
 
-def _format_message(m: dict[str, Any]) -> dict[str, Any]:
-    """Format the output message fields, conforming to GLOSSARY.md and the output contract."""
-    ts = m["timestamp"]
-    return {
-        "id": m["id"],
-        "conversation_id": m["conversation_id"],
-        "time": m["time"],
-        "timestamp": int(ts) if ts == int(ts) else ts,
-        "sender_id": m["sender_id"],
-        "sender": m["sender"],
-        "is_self": m["is_self"],
-        "type": m["type"],
-        "text": m["text"],
-        "edited": m["edited"],
-        "deleted": m["deleted"],
-        "files": m["files"],
-        "attachments": m["attachments"],
-        "quoted": m["quoted"],
-        "sources": m["sources"],
-    }
-
-
-def validate_pagination(limit: int, offset: int = 0) -> None:
-    """Same rules as wechat-reader (wechat_cli.core.messages.validate_pagination, limit_max=None)."""
-    if limit <= 0:
-        raise ValueError("limit must be greater than 0")
-    if offset < 0:
-        raise ValueError("offset must not be less than 0")
-
-
 def backup_status(failures: list[str]) -> dict[str, Any]:
     """Read the backup log (read-only) and report the time of the last successful backup and whether it is stale."""
     status, log_failures = read_backup_status(get_default_log_path(), stale_after=BACKUP_STALE_AFTER)
@@ -281,8 +217,7 @@ def _open_one_shot_archive(args: argparse.Namespace, failures: list[str]) -> Arc
 def _run(args: argparse.Namespace) -> dict[str, Any]:
     failures: list[str] = []
 
-    if args.cmd in ("conversations", "messages", "search", "recent"):
-        validate_pagination(args.limit, getattr(args, "offset", 0))
+    validate_query_args(args)
 
     if args.cmd == "reconcile":
         # Reconcile is read-only: do not create, migrate or write the archive
@@ -355,96 +290,19 @@ def _run(args: argparse.Namespace) -> dict[str, Any]:
             result["alternatives"] = alternatives
         return result
 
-    if args.cmd == "conversations":
-        convs = archive.query_conversations("teams", limit=args.limit)
-        return {
-            "conversations": convs,
-            "refresh": refresh_outcome,
-            "backup": backup_outcome,
-            "failures": failures,
-        }
-
-    if args.cmd == "messages":
-        conv, alternatives = resolve_conversation_for_query(archive, args.conversation, refresh_status, refresh_error)
-        msgs, truncated = archive.query_messages(
+    if args.cmd in ARCHIVE_QUERY_COMMANDS:
+        query_result = execute_archive_query(
+            args,
+            archive,
             channel="teams",
-            conversation_id=conv["id"],
-            limit=args.limit,
-            offset=args.offset,
-            start=args.start,
-            end=args.end,
-        )
-        out: dict[str, Any] = {
-            "conversation": {
-                "id": conv["id"],
-                "name": conv["name"],
-                "is_group": conv["is_group"],
-            },
-            "truncated": truncated,
-            "messages": [_format_message(m) for m in msgs],
-            "refresh": refresh_outcome,
-            "backup": backup_outcome,
-            "failures": failures,
-        }
-        if alternatives:
-            out["alternatives"] = alternatives
-        return out
-
-    if args.cmd == "search":
-        if any(not kw.strip() for kw in args.keywords):
-            raise ValueError("Search keyword must not be blank")
-        keywords = list(dict.fromkeys(args.keywords))
-
-        conv_id = None
-        alternatives = []
-        if args.conversation:
-            conv, alternatives = resolve_conversation_for_query(archive, args.conversation, refresh_status, refresh_error)
-            conv_id = conv["id"]
-
-        msgs, truncated = archive.search_messages(
-            channel="teams",
-            keyword=keywords,
-            conversation_id=conv_id,
-            limit=args.limit,
-            start=args.start,
-            end=args.end,
-        )
-        out_messages = []
-        for m in msgs:
-            fmt = _format_message(m)
-            fmt["conversation_name"] = m["conversation_name"]
-            fmt["is_group"] = m["is_group"]
-            fmt["hit_in_quote"] = m["hit_in_quote"]
-            fmt["matched_keywords"] = m["matched_keywords"]
-            out_messages.append(fmt)
-
-        out = {
-            "keywords": keywords,
-            "truncated": truncated,
-            "messages": out_messages,
-            "refresh": refresh_outcome,
-            "backup": backup_outcome,
-            "failures": failures,
-        }
-        if len(keywords) == 1:
-            out["keyword"] = keywords[0]
-        if alternatives:
-            out["alternatives"] = alternatives
-        return out
-
-    if args.cmd == "recent":
-        excluded = get_setting("teams_exclude_conversations") or []
-        msgs, truncated, excluded_messages = archive.query_recent_messages(
-            channel="teams",
-            since=args.since,
-            limit=args.limit,
-            exclude_conversations=excluded,
+            resolve_conversation=lambda arg: resolve_conversation_for_query(
+                archive, arg, refresh_status, refresh_error
+            ),
+            exclude_conversations=get_setting("teams_exclude_conversations") or (),
+            include_hit_in_quote=True,
         )
         return {
-            "since": args.since,
-            "truncated": truncated,
-            "excluded_messages": excluded_messages,
-            "messages": [_format_message(m) for m in msgs],
+            **query_result,
             "refresh": refresh_outcome,
             "backup": backup_outcome,
             "failures": failures,
