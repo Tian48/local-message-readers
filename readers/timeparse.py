@@ -14,7 +14,7 @@ FORMATS_HELP = "YYYY-MM-DD [HH:MM[:SS]] (machine-local time), or ISO 8601 with a
 
 
 def parse_time_bound(val: str | float | None, is_end: bool = False) -> float | None:
-    """Return epoch seconds, or None for an empty value. A date-only end bound means the end of that day."""
+    """Return epoch seconds, or None for an empty value. A date-only end bound means the end of that day; a minute-only one, the end of that minute."""
     if val is None or val == "":
         return None
     if isinstance(val, (int, float)):
