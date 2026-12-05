@@ -118,13 +118,13 @@ def _query(args: argparse.Namespace, archive: Archive, unavailable: set[str]) ->
     )
     if folder_name is not None and include_conversation_ids is not None:
         # LINE Desktop can list folder members it never synced locally; in_archive says how many can actually be read.
-        in_archive = archive.query_conversations(
+        readable_members = archive.query_conversations(
             "line", include_conversation_ids=include_conversation_ids, omit_conversations=unavailable
         )
         out["folder"] = {
             "name": folder_name,
             "conversations": len(include_conversation_ids),
-            "in_archive": len(in_archive),
+            "in_archive": len(readable_members),
         }
     return out
 
