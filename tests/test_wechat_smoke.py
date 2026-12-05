@@ -13,7 +13,7 @@ import tempfile
 import pytest
 from conftest import real_smoke_settings, settings_args
 
-from readers.wechat import TEMP_PREFIX
+from readers.wechat_store import TEMP_PREFIX
 
 KEYS = os.path.expanduser("~/.wechat-cli/all_keys.json")
 

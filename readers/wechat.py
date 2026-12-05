@@ -29,7 +29,6 @@ from readers.settings import SETTINGS_HELP, get_setting
 from readers.settings import configure as configure_settings
 from readers.timeparse import FORMATS_HELP, parse_time_bound, parse_time_range
 from readers.wechat_media import resolve_and_download_media, validate_dest_dir
-from readers.wechat_store import TEMP_PREFIX as TEMP_PREFIX
 from readers.wechat_store import PlaintextCleanupError, WeChatCliStore, WeChatStore
 _ASCII_LOWER = str.maketrans(string.ascii_uppercase, string.ascii_lowercase)
 

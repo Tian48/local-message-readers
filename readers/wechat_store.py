@@ -149,6 +149,9 @@ class WeChatCliStore(AppContextStore):
     ) -> Iterator[WeChatCliStore]:
         mkdtemp = tempfile.mkdtemp if mkdtemp_fn is None else mkdtemp_fn
         cache_dir = mkdtemp(prefix=temp_prefix)
+        # The upstream cache directory is a class attribute; point it at this run's dedicated temp directory and delete the
+        # whole thing at exit, leaving the upstream shared cache untouched. Never restore the old values: upstream registers
+        # an atexit cleanup that writes MTIME_FILE, and restoring would make it overwrite the shared cache at process exit.
         db_cache_cls.CACHE_DIR = cache_dir
         db_cache_cls.MTIME_FILE = os.path.join(cache_dir, "_mtimes.json")
         try:

@@ -13,7 +13,7 @@ import pytest
 
 from readers import wechat
 from readers.wechat_media import _is_inside_root, norm_compare_path, validate_dest_dir
-from readers.wechat_store import PlaintextCleanupError, WeChatCliStore
+from readers.wechat_store import AppContextStore, PlaintextCleanupError, WeChatCliStore
 
 
 def test_wechat_cli_store_keeps_db_cache_globals_on_the_deleted_run_dir(tmp_path: Path) -> None:
@@ -61,6 +61,50 @@ def test_wechat_cli_store_raises_when_plaintext_dir_survives(
             mkdtemp_fn=lambda prefix: tempfile.mkdtemp(prefix=prefix, dir=tmp_path),
         ):
             pass
+
+
+def test_app_context_store_open_message_shards_reports_unreadable_shards(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Production coverage for the shard scan the download command relies on; the tests' FakeWeChatStore has its own copy.
+    db_dir = tmp_path / "db_storage"
+    (db_dir / "message").mkdir(parents=True)
+    for name in ("message_0.db", "message_1.db", "message_2.db", "message_3.db"):
+        (db_dir / "message" / name).write_bytes(b"")
+    keys = [os.path.join("message", f"message_{i}.db") for i in range(5)]  # message_4.db does not exist on disk
+    denied = os.path.join(str(db_dir), keys[1])
+    decrypted = {keys[0]: str(tmp_path / "plain_0.db"), keys[2]: None}
+
+    class _Cache:
+        def get(self, key: str) -> str | None:
+            if key == keys[3]:
+                raise RuntimeError("decrypt failed")
+            return decrypted.get(key)
+
+    class _App:
+        pass
+
+    app = _App()
+    app.db_dir = str(db_dir)
+    app.msg_db_keys = keys
+    app.cache = _Cache()
+
+    real_stat = os.stat
+
+    def _stat(path, *args, **kwargs):
+        if os.fspath(path) == denied:
+            raise PermissionError("access denied")
+        return real_stat(path, *args, **kwargs)
+
+    monkeypatch.setattr("readers.wechat_store.os.stat", _stat)
+    shards, failures = AppContextStore(app).open_message_shards()
+
+    assert shards == [(keys[0], str(tmp_path / "plain_0.db"))]
+    assert failures == [
+        f"{keys[1]}: access denied",
+        f"{keys[2]}: could not be opened",
+        f"{keys[3]}: could not be opened",
+    ]
 
 
 def test_wechat_main_exits_3_on_plaintext_cleanup_error(
