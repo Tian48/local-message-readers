@@ -130,7 +130,7 @@ def test_folder_filters_conversations_search_recent_and_overrides_official(
     # 1. conversations --folder Work includes official account in folder and excludes non-folder chats
     code_c, out_c = _run_line(tmp_path, monkeypatch, capsys, db_file, arc_file, "conversations", "--folder", "Work")
     assert code_c == 0
-    assert out_c["folder"] == {"name": "Work", "conversations": 3}
+    assert out_c["folder"] == {"name": "Work", "conversations": 3, "in_archive": 3}
     assert {c["id"] for c in out_c["conversations"]} == {"u_work", "c_work_grp", "u_official_work"}
 
     # 2. search --folder Work works with --no-refresh using stored folder snapshot
@@ -138,7 +138,7 @@ def test_folder_filters_conversations_search_recent_and_overrides_official(
         tmp_path, monkeypatch, capsys, db_file, arc_file, "search", "invoice", "--folder", "Work", "--no-refresh"
     )
     assert code_s == 0
-    assert out_s["folder"] == {"name": "Work", "conversations": 3}
+    assert out_s["folder"] == {"name": "Work", "conversations": 3, "in_archive": 3}
     assert [m["id"] for m in out_s["messages"]] == ["m_work_1", "m_off_1", "m_grp_1"]
 
     # 3. recent --folder Work combined with line_exclude_conversations and --limit
@@ -159,7 +159,7 @@ def test_folder_filters_conversations_search_recent_and_overrides_official(
         exclude_conversations=["c_work_grp"],
     )
     assert code_r == 0
-    assert out_r["folder"] == {"name": "Work", "conversations": 3}
+    assert out_r["folder"] == {"name": "Work", "conversations": 3, "in_archive": 3}
     assert out_r["excluded_messages"] == 1
     assert [m["id"] for m in out_r["messages"]] == ["m_work_1", "m_off_1"]
 
@@ -196,7 +196,7 @@ def test_folder_unknown_name_and_unarchived_ids(
     )
     assert code_pend == 0
     assert out_pend["conversations"] == []
-    assert out_pend["folder"] == {"name": "Pending", "conversations": 1}
+    assert out_pend["folder"] == {"name": "Pending", "conversations": 1, "in_archive": 0}
 
 
 @pytest.mark.parametrize(

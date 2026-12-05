@@ -117,7 +117,15 @@ def _query(args: argparse.Namespace, archive: Archive, unavailable: set[str]) ->
         include_thread_id=True,
     )
     if folder_name is not None and include_conversation_ids is not None:
-        out["folder"] = {"name": folder_name, "conversations": len(include_conversation_ids)}
+        # LINE Desktop can list folder members it never synced locally; in_archive says how many can actually be read.
+        in_archive = archive.query_conversations(
+            "line", include_conversation_ids=include_conversation_ids, omit_conversations=unavailable
+        )
+        out["folder"] = {
+            "name": folder_name,
+            "conversations": len(include_conversation_ids),
+            "in_archive": len(in_archive),
+        }
     return out
 
 
